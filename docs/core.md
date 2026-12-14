@@ -272,6 +272,49 @@ within 0.94 mm of solid "deck0" at (0.0149, 0, -0.0063); it needs 1 mm ...`. The
   the frame and keeps `lift_clearance` from every solid. The one exception is the final descent
   onto the top face of the landing deck.
 
+**Detent (added 2026-12-13).** Each pad sits in a capture zone that behaves like a shallow dimple in
+the floor, so a slow ball parks on the pad. The FIRE rule is unchanged (centre inside the pad
+`radius`), so the arc and the load-time checks do not change.
+- **Zone radius:** the JSON `capture_radius` if given (optional, in (0, 0.05) m), else
+  `lift_capture_radius` (6 mm). It is clamped to at least the pad radius and at most (distance from
+  the pad centre to the nearest floor-layer solid + ball radius). A ball on the far side of a wall
+  is always farther than that, so the dimple never pulls through a wall. The result is
+  `Lift::capture_radius`, which was appended to the struct.
+- **When it acts:** only while the ball is supported on the floor and no lift flight is under way.
+- **Centring:** a(ρ) = `lift_detent_accel` × sin(πρ/R) toward the pad centre. It is zero at the
+  centre and at the zone's edge, and peaks halfway. A = 0.7 m/s² holds the ball against tilts up to
+  asin(A/g) = 4.1°. At 3° the ball settles 1.57 mm off centre, which is still on a 2 mm pad.
+- **Damping:** extra rolling damping on the rolling motion, inside the zone only.
+  - Deceleration = c·min(u, u_cap)·min(1, u/u_knee), with c = 20/s, u_knee = 0.05 m/s and
+    u_cap = 0.10 m/s.
+  - It fades quadratically near rest, so it never holds the ball statically and a 6° tilt still
+    rolls it out.
+  - It is capped above 0.1 m/s, so fast balls pass through.
+  - These values come from a parameter sweep over the four shipped pads.
+- **Results on the shipped pads** (scratch sweep, 7155 runs):
+
+  | Entry speed at the zone edge | Level, or 3° downhill | 3° across the path | 3° uphill |
+  |---|---|---|---|
+  | ≥ 0.06 m/s | 100% | 100% | 100% |
+  | 0.03 m/s | 100% | 68% | 0.5% |
+
+  Without the detent, 81 of 5160 runs park (level, downhill and across combined).
+- **Release:** a 6° tilt rolls the ball out of the zone within 356 ms. On three pads, one direction
+  meets a floor wall inside the zone; the ball stops against it, off the pad (so it cannot fire),
+  and returns when the board is levelled.
+- **Hand tremor:** a 2° ± 1° wobble at 4 Hz plus sensor noise moves the ball at most 1.58 mm from
+  the pad centre.
+- **Fast crossings:** a ball rolling at 0.4 m/s is deflected at most 0.3 mm and leaves at about
+  0.2 m/s; it is never captured.
+
+  | Tuning | Default |
+  |---|---|
+  | `lift_capture_radius` | 0.006 m |
+  | `lift_detent_accel` | 0.7 m/s² |
+  | `lift_detent_damping` | 20 /s |
+  | `lift_detent_knee_speed` | 0.05 m/s |
+  | `lift_detent_cap_speed` | 0.10 m/s |
+
 **Off-pad behaviour is unchanged.** A level without `lifts` runs exactly as before. With `lifts`
 present, an off-pad trajectory matches the same level without the key bit for bit (host test).
 A run against a frozen copy of the pre-change library also matched bit for bit.

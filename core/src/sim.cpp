@@ -354,6 +354,19 @@ void Sim::substep(double h) {
     // 1. external forces
     v += acc * h;
 
+    // Lift-pad detent: centring acceleration while the ball rolls on the floor inside a capture zone.
+    bool in_detent = false;
+    if (!level_.lifts().empty() && !lift_flight_ && on_surface_ && std::fabs(support_top_ - level_.floor_z()) < 1e-3) {
+        for (const Lift &lf : level_.lifts()) {
+            double dx = p.x - lf.pos.x, dy = p.y - lf.pos.y, rho = std::sqrt(dx * dx + dy * dy), R = lf.capture_radius;
+            if (!(rho < R) || !(R > 0)) continue;
+            in_detent = true;
+            if (rho < 1e-9) continue;
+            double a = double(T.lift_detent_accel) * std::sin(kPi * rho / R);
+            v += D3{-dx / rho, -dy / rho, 0} * (a * h);
+        }
+    }
+
     // 2. touching contacts (speculative within kSlop)
     std::vector<Contact> cs;
     gather(cur_.p, r + kSlop, true, cs);
@@ -414,6 +427,20 @@ void Sim::substep(double h) {
             D3 dv = vt * (-du / u);
             v += dv;
             w += geom::cross(c.n, dv) * (1.0 / r);
+        }
+        if (in_detent && c.id == kIdFloor && u > 0) {
+            // extra rolling damping, viscous above the knee speed and fading quadratically below it
+            double ud = geom::len(v - c.n * geom::dot(v, c.n));
+            // decel = c u (u/knee) below the knee, c u up to the cap speed, c cap above it
+            double cd = T.lift_detent_damping, knee = std::max(1e-6, double(T.lift_detent_knee_speed));
+            double decel = cd * std::min(ud, double(T.lift_detent_cap_speed)) * std::min(1.0, ud / knee);
+            double du = std::min(ud, decel * h);
+            if (ud > 0) {
+                D3 vt2 = v - c.n * geom::dot(v, c.n);
+                D3 dv = vt2 * (-du / ud);
+                v += dv;
+                w += geom::cross(c.n, dv) * (1.0 / r);
+            }
         }
         double ws = geom::dot(w, c.n);
         double dws = std::min(std::fabs(ws), double(T.spin_resistance) * c.jn / I);

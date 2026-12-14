@@ -62,7 +62,7 @@ One command buffer and one submit per frame (`dxr::VkFrameRing`, 3 in flight):
 | option | default | values | measured cost on the NP02J (GPU ms per frame, both eyes) |
 |---|---|---|---|
 | `msaa` | 2 | 1, 2, 4 | 4x 9.6 to 11.0; 2x 9.3 to 9.6; 1x 9.0 |
-| `scale` | **1** | 0.5 to 1 | 0.85 + bilinear: 8.0 (main 6.3 + upscale 0.9); 0.75 + Catmull-Rom at 4x: 8.7 (6.1 + 1.75) |
+| `scale` | **1** (tablet), **0.85** (Lume Pad phone, model `LPD-20W`) | 0.5 to 1 | per-device default chosen from `ro.product.model`, logged as `render scale:`; the option overrides it. 0.85 + bilinear: 8.0 (main 6.3 + upscale 0.9); 0.75 + Catmull-Rom at 4x: 8.7 (6.1 + 1.75) |
 | `upscale` | 0 | 0 bilinear, 1 Catmull-Rom | Catmull-Rom pass 1.75 ms, bilinear 0.9 ms |
 | `cube` | auto (6, falls to 2 above 1 ms) | 0, 1, 2, 3, 6 faces per frame | 6 faces 0.82 to 0.88; 3 faces 0.47 to 0.53; 2 faces 0.36 to 0.38 |
 | `lid` | 1 | 0 / 1 | the glass lid pass costs about 1.1 ms at 2x, 1.6 ms at 4x |
@@ -417,8 +417,9 @@ For finding the lower maze under a mostly closed deck (long_way_down's right hal
 ### Lift pads
 
 Drawn from `Level::lifts()` (core; levels' `lifts`). On the lower floor each pad is an
-inlay, larger than its physics radius so it reads at a glance: an ebony ring (radius
-max(physics + 2.4 mm, 1.3 x the ball radius)), a polished brass plate, a dark groove
+inlay whose outer edge is the core's capture (detent) zone, `Lift::capture_radius`
+(6 mm by default), so the drawn plate is the real "it will hold you here" area: an
+ebony ring at the capture radius, a polished brass plate, a dark groove
 at the physics radius and a brass centre (the active spot). Around it a soft lime glow
 ring (kind 8, additive; lime so it is unlike the orange exit or the aqua crystals):
 faint (0.10) at idle, a slow 0.7 Hz pulse when the pad is armed and the ball is on

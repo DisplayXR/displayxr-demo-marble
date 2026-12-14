@@ -56,6 +56,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <sys/system_properties.h>
 #include <cstdio>
 #include <cstring>
 #include <jni.h>
@@ -299,7 +300,7 @@ build_lift_draws()
 		LiftDraw d;
 		d.pad = V3{l.pos.x, l.pos.y, fz};
 		d.active_r = l.radius;
-		d.plate_r = std::max(l.radius + 0.0024f, 1.3f * r);
+		d.plate_r = std::max(l.capture_radius, l.radius + 0.0012f); // the core's detent zone
 		d.to = V3{l.to.x, l.to.y, l.to_z};
 		// Ballistic path of the ball's centre: pad -> to, apex under the lid (core contract).
 		const float z0 = fz + r, z1 = l.to_z + r, za = g_level.lid_z() - 2.0f * r - 0.001f;
@@ -312,7 +313,7 @@ build_lift_draws()
 			d.arc[k] = V3{l.pos.x + (l.to.x - l.pos.x) * u, l.pos.y + (l.to.y - l.pos.y) * u, z0 + b * u - a * u * u};
 		}
 		g_lift_fx.pads.push_back(d);
-		LOGI("lift pad '%s': (%.1f, %.1f) mm, radius %.1f mm (drawn %.1f), lands at (%.1f, %.1f, %.1f) mm", l.id.c_str(),
+		LOGI("lift pad '%s': (%.1f, %.1f) mm, radius %.1f mm, capture ring %.1f mm, lands at (%.1f, %.1f, %.1f) mm", l.id.c_str(),
 		     l.pos.x * 1e3f, l.pos.y * 1e3f, l.radius * 1e3f, d.plate_r * 1e3f, l.to.x * 1e3f, l.to.y * 1e3f,
 		     l.to_z * 1e3f);
 	}
@@ -553,7 +554,19 @@ read_render_options(jclass cls)
 		return v;
 	};
 	g_cfg.msaa = (uint32_t)geti("msaa", (int)g_cfg.msaa);
-	g_cfg.scale = getf("scale", g_cfg.scale);
+	{
+		// Per-device default render scale: the Lume Pad phone (LPD-20W, 1080x2400, 60 Hz
+		// as configured) measured steadier at 0.85 (57-59 fps vs 42-59 at 1.0, 10-minute
+		// runs, docs/app.md); everything else (the NP02J tablet) stays at 1.0. The
+		// "scale" launch option overrides either.
+		char model[PROP_VALUE_MAX] = {};
+		__system_property_get("ro.product.model", model);
+		const bool phone = std::strcmp(model, "LPD-20W") == 0;
+		const float def = phone ? 0.85f : g_cfg.scale;
+		g_cfg.scale = getf("scale", def);
+		LOGI("render scale: %.2f (device default %.2f for model '%s'%s)", g_cfg.scale, def, model,
+		     g_cfg.scale != def ? ", launch option override" : "");
+	}
 	g_cfg.upscale = (uint32_t)geti("upscale", (int)g_cfg.upscale);
 	const int cube = geti("cube", -1); // -1 = default (6 with the auto fallback)
 	if (cube >= 0) {

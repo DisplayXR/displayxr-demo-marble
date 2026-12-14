@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <set>
 
@@ -413,7 +414,28 @@ bool load_level(const char *text, size_t len, Level &out, std::string &err) {
             }
             lf.pos = {p[0], p[1]};
             lf.to = {t[0], t[1]};
+            lf.capture_radius = Tuning().lift_capture_radius;
+            if (const Value *cr = v.get("capture_radius")) {
+                if (cr->type != Type::Number || !(cr->num > 0) || !(cr->num < 0.05)) {
+                    err = w + ".capture_radius: expected a number in (0, 0.05) m";
+                    return false;
+                }
+                lf.capture_radius = float(cr->num);
+            }
             if (!check_lift(L, hp, lf, w, err)) return false;
+            // The detent must not pull through a floor wall: a ball on the far side of a wall is at
+            // least (distance to the wall + ball radius) from the pad, so clamp to that.
+            {
+                double dmin = 1e9;
+                const double r = L.ball_radius();
+                for (const Solid &so : L.solids()) {
+                    if (so.min.z > L.floor_z() + 2 * r || so.max.z < L.floor_z()) continue;   // not in the floor layer
+                    double cx = std::clamp(double(lf.pos.x), double(so.min.x), double(so.max.x));
+                    double cy = std::clamp(double(lf.pos.y), double(so.min.y), double(so.max.y));
+                    dmin = std::min(dmin, std::hypot(lf.pos.x - cx, lf.pos.y - cy));
+                }
+                lf.capture_radius = float(std::max(double(lf.radius), std::min(double(lf.capture_radius), dmin + r)));
+            }
             L.lifts_.push_back(lf);
         }
     } else if (!ok) { err = c.err; return false; }
@@ -470,7 +492,9 @@ std::string save_level(const Level &L) {
             const Lift &l = L.lifts()[i];
             o += (i ? ",\n    " : "\n    ");
             o += "{ \"id\": " + quote(l.id) + ", \"pos\": " + v2(l.pos) + ", \"radius\": " + number_to_string(l.radius) +
-                 ", \"to\": " + v2(l.to) + " }";
+                 ", \"to\": " + v2(l.to);
+            if (l.capture_radius != Tuning().lift_capture_radius) o += ", \"capture_radius\": " + number_to_string(l.capture_radius);
+            o += " }";
         }
         o += "\n  ]";
     }

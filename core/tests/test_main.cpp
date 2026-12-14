@@ -4,7 +4,9 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -824,14 +826,14 @@ void test_lift_threshold() {
 
 void test_lift_off_pad_unchanged() {
     // Identical trajectories with and without the `lifts` key when the ball is not on the pad:
-    // on the floor 6 mm off the pad, and on the upper deck, under tilt and a 2 g jolt.
+    // on the floor 12 mm off the pad (outside the capture zone), and on the upper deck, under tilt and a 2 g jolt.
     std::string with = kLiftLevel, without = without_lifts(kLiftLevel);
     for (int scen = 0; scen < 2; ++scen) {
         std::string a = with, b = without;
         if (scen == 1)
             for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[-0.050, 0.0, -0.0005]");
         else
-            for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[0.0, 0.006, -0.020]");
+            for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[0.0, 0.012, -0.020]");   // outside the 6 mm capture zone
         Sim sa(load_or_die(a.c_str())), sb(load_or_die(b.c_str()));
         sa.recalibrate(flat().gravity);
         sb.recalibrate(flat().gravity);
@@ -924,6 +926,199 @@ void test_lift_malformed() {
     std::printf("    e.g. %s\n", [&] { std::string e; Level l; std::string j = cases[8].json; load_level(j.data(), j.size(), l, e); return e; }().c_str());
 }
 
+// ---------------------------------------------------------------------------
+// Lift-pad detent, on the shipped levels' pads
+struct RealPad { std::string level; Level L; size_t idx; };
+
+std::vector<RealPad> real_pads() {
+    std::vector<RealPad> out;
+#ifdef MARBLE_LEVELS_DIR
+    for (const char *f : {"first_drop", "long_way_down", "second_floor"}) {
+        std::ifstream in(std::string(MARBLE_LEVELS_DIR) + "/" + f + ".json");
+        if (!in) { std::printf("    (skip: levels/%s.json not found)\n", f); continue; }
+        std::stringstream ss;
+        ss << in.rdbuf();
+        std::string js = ss.str(), err;
+        Level L;
+        if (!load_level(js.data(), js.size(), L, err)) {
+            ++g_failures;
+            std::printf("    FAIL levels/%s.json does not load: %s\n", f, err.c_str());
+            continue;
+        }
+        for (size_t i = 0; i < L.lifts().size(); ++i) out.push_back({f, L, i});
+    }
+#endif
+    return out;
+}
+
+bool floor_start_ok(const Level &L, float x, float y) {
+    float r = L.ball_radius(), z = L.floor_z() + r;
+    if (std::fabs(x) > L.interior_width() / 2 - r || std::fabs(y) > L.interior_height() / 2 - r) return false;
+    for (const Solid &s : L.solids()) {
+        if (s.min.z > z + r || s.max.z < z - r) continue;
+        float cx = std::fmax(s.min.x, std::fmin(x, s.max.x)), cy = std::fmax(s.min.y, std::fmin(y, s.max.y));
+        if (std::hypot(x - cx, y - cy) < r + 1e-4f) return false;
+    }
+    return true;
+}
+
+Input tilt_dir(double deg, double az) {
+    double t = deg * kPi / 180;
+    return {{float(kG * std::sin(t) * std::cos(az)), float(kG * std::sin(t) * std::sin(az)), float(-kG * std::cos(t))}, {0, 0, 0}};
+}
+
+// Ball enters the capture zone at its edge, heading for the pad centre at `speed`.
+bool capture_run(const RealPad &P, double dir, float speed, const Input &in, Tuning *t = nullptr, Vec3 *end = nullptr) {
+    const Lift &lf = P.L.lifts()[P.idx];
+    float z = P.L.floor_z() + P.L.ball_radius(), R = lf.capture_radius;
+    float dx = float(std::cos(dir)), dy = float(std::sin(dir));
+    float sx = lf.pos.x - R * dx, sy = lf.pos.y - R * dy;
+    Sim s(P.L);
+    if (t) s.set_tuning(*t);
+    s.recalibrate(flat().gravity);
+    for (int i = 0; i < 60; ++i) { s.step(in, 1.0f / 60); s.set_ball_state({sx, sy, z}, {0, 0, 0}); }
+    s.set_ball_state({sx, sy, z}, {speed * dx, speed * dy, 0});
+    run(s, in, 3.0);
+    Vec3 c = s.ball_center(), v = s.ball_velocity();
+    if (end) *end = c;
+    return std::hypot(v.x, v.y) < 1e-3f && std::hypot(c.x - lf.pos.x, c.y - lf.pos.y) <= lf.radius;
+}
+
+void test_detent_capture_real_pads() {
+    auto pads = real_pads();
+    CHECK(pads.size() == 4, "expected the four shipped pads, found %zu", pads.size());
+    for (const RealPad &P : pads) {
+        const Lift &lf = P.L.lifts()[P.idx];
+        int ok = 0, n = 0, blocked = 0;
+        for (int di = 0; di < 8; ++di) {
+            double dir = di * kPi / 4;
+            float R = lf.capture_radius;
+            if (!floor_start_ok(P.L, lf.pos.x - R * float(std::cos(dir)), lf.pos.y - R * float(std::sin(dir)))) { ++blocked; continue; }
+            for (float sp : {0.06f, 0.15f}) {
+                // level, 3 deg downhill along the entry, 3 deg across it
+                for (int k = 0; k < 3; ++k) {
+                    Input in = k == 0 ? flat() : tilt_dir(3.0, dir + (k == 1 ? 0.0 : kPi / 2));
+                    bool good = capture_run(P, dir, sp, in);
+                    ++n;
+                    ok += good;
+                    CHECK(good, "%s %s: entry %.0f deg at %.2f m/s, tilt case %d not captured", P.level.c_str(), lf.id.c_str(),
+                          dir * 180 / kPi, sp, k);
+                }
+            }
+        }
+        std::printf("    %-13s %-9s pad r %.1f mm, capture R %.1f mm: captured %d/%d (%d of 8 entry directions blocked by walls)\n",
+                    P.level.c_str(), lf.id.c_str(), lf.radius * 1000, lf.capture_radius * 1000, ok, n, blocked);
+        CHECK(n > 0, "%s: no reachable entry direction", lf.id.c_str());
+    }
+}
+
+void test_detent_release_and_tremor() {
+    for (const RealPad &P : real_pads()) {
+        const Lift &lf = P.L.lifts()[P.idx];
+        float z = P.L.floor_z() + P.L.ball_radius();
+        double worst = 0;
+        int wall = 0;
+        for (int di = 0; di < 8; ++di) {
+            Sim s(P.L);
+            s.recalibrate(flat().gravity);
+            Input in = tilt_dir(6.0, di * kPi / 4);
+            for (int i = 0; i < 60; ++i) { s.step(in, 1.0f / 60); s.set_ball_state({lf.pos.x, lf.pos.y, z}, {0, 0, 0}); }
+            double t = 0;
+            bool out = false, off_pad = false;
+            while (t < 0.5 && !out) {
+                s.step(in, 1.0f / 480);
+                t += 1.0 / 480;
+                Vec3 c = s.ball_center();
+                double rho = std::hypot(c.x - lf.pos.x, c.y - lf.pos.y);
+                off_pad = rho > lf.radius;
+                if (rho > lf.capture_radius) out = true;
+                else if (off_pad && t > 0.05 && std::hypot(s.ball_velocity().x, s.ball_velocity().y) < 1e-4f) { out = true; ++wall; }
+            }
+            worst = std::fmax(worst, t);
+            CHECK(out && off_pad, "%s %s: 6 deg tilt toward %d deg did not roll the ball out within 0.5 s", P.level.c_str(),
+                  lf.id.c_str(), di * 45);
+        }
+        // hand tremor: +-1 deg wobble at 4 Hz on top of a 2 deg hold, gravity noise, linear-accel noise
+        Sim s(P.L);
+        s.recalibrate(flat().gravity);
+        unsigned rng = 777;
+        auto noise = [&](float amp) { rng = rng * 1664525u + 1013904223u; return amp * (float((rng >> 8) & 0xFFFF) / 32768.0f - 1.0f); };
+        float max_rho = 0;
+        for (int i = 0; i < 600; ++i) {
+            double t = i / 60.0;
+            Input in = tilt_dir(2.0 + 1.0 * std::sin(2 * kPi * 4 * t), 0.7 + 0.3 * std::sin(2 * kPi * 1.3 * t));
+            in.gravity.x += noise(0.05f); in.gravity.y += noise(0.05f);
+            in.linear_accel = {noise(0.3f), noise(0.3f), noise(0.3f)};
+            s.step(in, 1.0f / 60);
+            if (i < 60) s.set_ball_state({lf.pos.x, lf.pos.y, z}, {0, 0, 0});
+            else max_rho = std::fmax(max_rho, std::hypot(s.ball_center().x - lf.pos.x, s.ball_center().y - lf.pos.y));
+        }
+        std::printf("    %-13s %-9s release at 6 deg: worst %.0f ms (%d of 8 directions stop against a floor wall inside the zone); "
+                    "tremor: max offset %.2f mm (pad r %.1f)\n",
+                    P.level.c_str(), lf.id.c_str(), worst * 1000, wall, max_rho * 1000, lf.radius * 1000);
+        CHECK(max_rho <= lf.radius, "%s: tremor shook the ball off the pad (%.2f mm)", lf.id.c_str(), max_rho * 1000);
+    }
+}
+
+void test_detent_fast_crossing_and_isolation() {
+    for (const RealPad &P : real_pads()) {
+        const Lift &lf = P.L.lifts()[P.idx];
+        float z = P.L.floor_z() + P.L.ball_radius(), R = lf.capture_radius;
+        double worst_defl = 0;
+        int n = 0;
+        for (int di = 0; di < 8; ++di) {
+            double dir = di * kPi / 4;
+            float dx = float(std::cos(dir)), dy = float(std::sin(dir));
+            for (float lat : {0.0f, 0.003f}) {
+                float sx = lf.pos.x - R * dx - lat * dy, sy = lf.pos.y - R * dy + lat * dx;
+                if (!floor_start_ok(P.L, sx, sy)) continue;
+                Vec3 endp[2], endv[2];
+                for (int on = 0; on < 2; ++on) {
+                    Sim s(P.L);
+                    Tuning t;
+                    if (!on) { t.lift_detent_accel = 0; t.lift_detent_damping = 0; }
+                    s.set_tuning(t);
+                    s.recalibrate(flat().gravity);
+                    for (int i = 0; i < 10; ++i) { s.step(flat(), 1.0f / 60); s.set_ball_state({sx, sy, z}, {0, 0, 0}); }
+                    // a ball already rolling at 0.4 m/s (w = v / r)
+                    s.set_ball_state({sx, sy, z}, {0.4f * dx, 0.4f * dy, 0});
+                    double along = 0;
+                    for (int i = 0; i < 480 && along < 2 * R + 0.001; ++i) {
+                        s.step(flat(), 1.0f / 480);
+                        along = (s.ball_center().x - sx) * dx + (s.ball_center().y - sy) * dy;
+                    }
+                    endp[on] = s.ball_center();
+                    endv[on] = s.ball_velocity();
+                }
+                if (std::hypot(endv[0].x, endv[0].y) < 0.2) continue;   // path blocked by a wall even without the detent
+                ++n;
+                double defl = std::fabs(-(endp[1].x - endp[0].x) * dy + (endp[1].y - endp[0].y) * dx);
+                worst_defl = std::fmax(worst_defl, defl);
+                CHECK(std::hypot(endv[1].x, endv[1].y) > 0.1, "%s: 0.4 m/s crossing nearly captured (%.3f m/s)", lf.id.c_str(),
+                      std::hypot(endv[1].x, endv[1].y));
+            }
+        }
+        std::printf("    %-13s %-9s 0.4 m/s crossings: %d free paths, max lateral deflection %.2f mm\n", P.level.c_str(), lf.id.c_str(), n,
+                    worst_defl * 1000);
+        CHECK(worst_defl < 0.002, "%s: deflection %.2f mm", lf.id.c_str(), worst_defl * 1000);
+    }
+    // no effect off-pad: a level with lifts, ball rolling on the floor outside every capture zone, matches
+    // the same level without lifts bit for bit (also covered by test_lift_off_pad_unchanged)
+    std::string a = kLiftLevel, b = without_lifts(kLiftLevel);
+    for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[-0.040, -0.020, -0.020]");
+    Sim sa(load_or_die(a.c_str())), sb(load_or_die(b.c_str()));
+    sa.recalibrate(flat().gravity);
+    sb.recalibrate(flat().gravity);
+    bool same = true;
+    for (int i = 0; i < 240; ++i) {
+        Input in = tilt_dir(2.0, kPi);   // rolls away from the pad
+        sa.step(in, 1.0f / 60);
+        sb.step(in, 1.0f / 60);
+        same = same && sa.ball_center().x == sb.ball_center().x && sa.ball_center().y == sb.ball_center().y;
+    }
+    CHECK(same, "detent changed a trajectory outside every capture zone");
+}
+
 }  // namespace
 
 int main() {
@@ -956,6 +1151,9 @@ int main() {
         {"lift: re-arm", test_lift_rearm},
         {"lift: tilted board still lands on the deck", test_lift_tilted_board},
         {"lift: malformed lifts rejected, round-trip", test_lift_malformed},
+        {"detent: capture on the four shipped pads", test_detent_capture_real_pads},
+        {"detent: release at 6 deg, hold under tremor", test_detent_release_and_tremor},
+        {"detent: fast crossing deflects < 2 mm, no effect off-pad", test_detent_fast_crossing_and_isolation},
     };
     for (const T &t : tests) {
         int before = g_failures;

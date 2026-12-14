@@ -58,6 +58,8 @@ struct Lift {
     Vec2 to;                  // landing point (x, y) on a deck top
     float to_z;               // z of that deck top (resolved by load_level)
     int to_solid;             // index into Level::solids() of the landing solid
+    float capture_radius;     // detent zone radius on the floor (resolved: JSON `capture_radius` or
+                              // Tuning::lift_capture_radius, clamped so it cannot reach past a floor wall)
 };
 
 const char *to_string(SolidKind k);   // "deck", "wall", "floor", "frame"
@@ -184,6 +186,12 @@ struct Tuning {
     float lift_clearance = 0.001f;       // m: the arc keeps this clear of hole rims and walls (load check)
     float lift_landing_margin = 0.002f;  // m: `to` is at least ball radius + this from a hole or edge (load check)
     float lift_max_speed = 0.15f;        // m/s: the ball must be (nearly) at rest on the pad
+    // lift-pad detent (appended): a shallow dimple around each pad so a slow ball parks on it
+    float lift_capture_radius = 0.006f;  // m: default detent radius (per-lift JSON `capture_radius` overrides)
+    float lift_detent_accel = 0.7f;      // m/s^2: peak centring accel, a(rho) = A sin(pi rho / R_capture); holds up to asin(A/g) = 4.1 deg
+    float lift_detent_damping = 20.0f;   // 1/s: extra rolling damping inside the capture zone
+    float lift_detent_knee_speed = 0.05f; // m/s: below this the damping fades (quadratic), so it never holds statically
+    float lift_detent_cap_speed = 0.10f; // m/s: above this the damping stops growing, so fast balls pass through
     float max_frame_dt = 0.1f;           // s: step() clamps larger dt (no spiral of death)
 };
 

@@ -112,7 +112,7 @@ def apply_mods(ob):
     bpy.data.meshes.remove(old)
 
 
-def bevel(ob, width, seg, angle=40):
+def bevel(ob, width, seg, angle=40, miter="MITER_ARC"):
     m = ob.modifiers.new("bevel", "BEVEL")
     m.width = width
     m.segments = seg
@@ -120,8 +120,30 @@ def bevel(ob, width, seg, angle=40):
     m.angle_limit = math.radians(angle)
     m.profile = 0.5
     m.harden_normals = False
-    m.miter_outer = "MITER_ARC"
+    m.miter_outer = miter
     return m
+
+
+def folded_faces(ob, s):
+    """Faces lying in a solid's top or bottom plane but facing the wrong way.
+
+    The bevel can fold the top face over itself: at a hole corner with MITER_ARC (first_drop,
+    right edge of H1) or where a hole leaves a web thinner than the bevel (long_way_down's
+    north hole sits 0.3 mm from the deck edge). The folded sliver faces down, renders as a
+    black wedge, and main()'s hidden-face pass then deletes it, leaving a real gap."""
+    zt, zb = s["max"][2], s["min"][2]
+    return [p.index for p in ob.data.polygons
+            if (abs(p.center.z - zt) < 1e-6 and p.normal.z < 0) or (abs(p.center.z - zb) < 1e-6 and p.normal.z > 0)]
+
+
+def flip_faces(ob, idx):
+    bm = bmesh.new()
+    bm.from_mesh(ob.data)
+    bm.faces.ensure_lookup_table()
+    bmesh.ops.reverse_faces(bm, faces=[bm.faces[i] for i in idx])
+    bm.to_mesh(ob.data)
+    bm.free()
+    ob.data.update()
 
 
 def assign_uv(ob, material, long_axis, rng):
@@ -201,6 +223,42 @@ def wall_pins(w, L):
 
 
 # ------------------------------------------------------------------ level
+def solid_obj(s, L, thick, miter):
+    """One deck or wall: box, minus its holes, bevelled, seamed (decks), triangulated."""
+    mn, mx = s["min"], s["max"]
+    ob = box_obj(s["id"], mn, mx)
+    holes = [h for h in L["holes"] if h["solid"] == s["id"]]
+    if holes:
+        cutters = []
+        for i, h in enumerate(holes):
+            z0, z1 = mn[2] - 0.002, mx[2] + 0.002
+            if h["shape"] == "circle":
+                c = cyl_obj("cut%d" % i, h["center"][0], h["center"][1], h["radius"], z0, z1, seg=48)
+            else:
+                c = box_obj("cut%d" % i, [h["min"][0], h["min"][1], z0], [h["max"][0], h["max"][1], z1])
+            cutters.append(c)
+        for c in cutters:
+            m = ob.modifiers.new("hole", "BOOLEAN")
+            m.operation = "DIFFERENCE"
+            m.solver = "EXACT"
+            m.object = c
+        apply_mods(ob)
+        for c in cutters:
+            bpy.data.objects.remove(c)
+    if s["kind"] == "wall":
+        bevel(ob, min(0.0012, 0.35 * thick), 4, miter=miter)        # rounded top
+    else:
+        bevel(ob, min(0.0006, 0.2 * thick), 3, miter=miter)
+    apply_mods(ob)
+    if s["kind"] == "deck":
+        add_board_seams(ob, s)
+    for p in ob.data.polygons:
+        p.use_smooth = True
+    weighted_normals(ob)
+    apply_mods(ob)
+    return ob
+
+
 def build(L):
     W, H = L["interior"]["width"], L["interior"]["height"]
     fz = L["floor_z"]
@@ -209,37 +267,26 @@ def build(L):
     for s in L["solids"]:
         mn, mx = s["min"], s["max"]
         long_axis = 0 if (mx[0] - mn[0]) >= (mx[1] - mn[1]) else 1
-        ob = box_obj(s["id"], mn, mx)
-        holes = [h for h in L["holes"] if h["solid"] == s["id"]]
-        if holes:
-            cutters = []
-            for i, h in enumerate(holes):
-                z0, z1 = mn[2] - 0.002, mx[2] + 0.002
-                if h["shape"] == "circle":
-                    c = cyl_obj("cut%d" % i, h["center"][0], h["center"][1], h["radius"], z0, z1, seg=48)
-                else:
-                    c = box_obj("cut%d" % i, [h["min"][0], h["min"][1], z0], [h["max"][0], h["max"][1], z1])
-                cutters.append(c)
-            for c in cutters:
-                m = ob.modifiers.new("hole", "BOOLEAN")
-                m.operation = "DIFFERENCE"
-                m.solver = "EXACT"
-                m.object = c
-            apply_mods(ob)
-            for c in cutters:
-                bpy.data.objects.remove(c)
         thick = min(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
-        if s["kind"] == "wall":
-            bevel(ob, min(0.0012, 0.35 * thick), 4)        # rounded top
-        else:
-            bevel(ob, min(0.0006, 0.2 * thick), 3)
-        apply_mods(ob)
-        if s["kind"] == "deck":
-            add_board_seams(ob, s)
-        for p in ob.data.polygons:
-            p.use_smooth = True
-        weighted_normals(ob)
-        apply_mods(ob)
+        # MITER_ARC first (the look the levels were tuned with); if the bevel folds the top
+        # face, retry with MITER_SHARP; if that folds too, keep ARC and flip the folded slivers.
+        attempts = []
+        for miter in ("MITER_ARC", "MITER_SHARP"):
+            ob = solid_obj(s, L, thick, miter)
+            bad = folded_faces(ob, s)
+            attempts.append((ob, bad, miter))
+            if not bad:
+                break
+        ob, bad, miter = min(attempts, key=lambda a: (len(a[1]) > 0, a[2] != "MITER_ARC"))
+        for o2, _, _ in attempts:
+            if o2 is not ob:
+                bpy.data.objects.remove(o2)
+        ob.name = s["id"]
+        if bad:
+            flip_faces(ob, bad)
+            print("BUILD %s: bevel folded %d faces with every miter; flipped them" % (s["id"], len(bad)))
+        elif miter != "MITER_ARC":
+            print("BUILD %s: bevel folded with MITER_ARC; used %s" % (s["id"], miter))
         tag(ob, s["material"], long_axis)
         pieces.append(ob)
         if s["kind"] == "wall":
@@ -559,7 +606,16 @@ def main():
     sys.stdout.flush()
     bpy.ops.object.bake(type="DIFFUSE", pass_filter={"DIRECT", "INDIRECT"}, margin=8, use_clear=True,
                         target="IMAGE_TEXTURES")
-    px = np.array(img.pixels[:], dtype=np.float32).reshape(size, size, 4)[..., :3]
+    px = np.array(img.pixels[:], dtype=np.float32).reshape(size, size, 4)[..., :3].copy()
+    # texels that thin triangles read but the bake never wrote (black wedges on bevels)
+    me.calc_loop_triangles()
+    luv = me.uv_layers["lightmap"].data
+    tri_uv = np.array([[luv[li].uv[:] for li in t.loops] for t in me.loop_triangles], dtype=np.float64)
+    tri_vid = np.array([t.vertices[:] for t in me.loop_triangles], dtype=np.int64)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from lightmap_fill import fill_unbaked
+    nfill = fill_unbaked(px, tri_uv, tri_vid)
+    print("BAKE filled %d unbaked texels under thin triangles" % nfill)
     # RGBM, linear: L = rgb * a * RANGE
     m = np.clip(px.max(axis=-1) / RGBM_RANGE, 1e-6, 1.0)
     m = np.ceil(m * 255.0) / 255.0

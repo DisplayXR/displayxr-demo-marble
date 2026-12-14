@@ -35,5 +35,7 @@ if(MARBLE_CORE_TESTS)
     if(MARBLE_CORE_WARNINGS AND NOT MSVC)
         target_compile_options(marble_core_tests PRIVATE -Wall -Wextra -Werror)
     endif()
+    # The detent tests load the shipped levels (owned by the asset agent); they skip if absent.
+    target_compile_definitions(marble_core_tests PRIVATE MARBLE_LEVELS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../levels")
     add_test(NAME marble_core_tests COMMAND marble_core_tests)
 endif()

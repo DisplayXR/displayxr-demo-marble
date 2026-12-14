@@ -95,12 +95,22 @@ memory), `--no-disp`, `--no-rake`.
 
 | Level | Triangles | Vertices (Blender) | Pillars | GLB size |
 |---|---|---|---|---|
-| first_drop | 4,782 | 2,424 | 5 | 270 KB |
+| first_drop | 4,512 | 2,286 | 5 | 262 KB |
 | second_floor | 8,702 | 4,432 | 15 | 475 KB |
-| long_way_down | 9,305 | 4,719 | 9 | 486 KB |
+| long_way_down | 9,306 | 4,719 | 9 | 486 KB |
 
 All well under the 40k budget. Downward faces that rest on a deck or the floor (wall
 bottoms, slab undersides) are deleted before the lightmap unwrap.
+
+**Bevel folds (fixed 2026-12-13).** The bevel can fold a deck's top face over itself: on
+first_drop at the right edge of window H1 (a `MITER_ARC` corner artefact), and on
+long_way_down along the north edge, where the round window at (0, 27.9) leaves a 0.3 mm web,
+thinner than the 0.6 mm bevel. The folded sliver faced down, so the hidden-face pass above
+deleted it and left a real gap, which read as a black wedge beside the H1 lift pad.
+`build_level.py` now checks every deck and wall for faces in its top or bottom plane that face
+the wrong way. If it finds any, it rebuilds the piece with `MITER_SHARP` (first_drop's deck),
+and if that folds too, it flips the slivers (long_way_down's deck: 3 faces, about 0.02 mm
+wide). The build log names each case. second_floor never folded.
 
 ## Lightmap (`assets/lightmaps/<level>.png`)
 
@@ -119,6 +129,15 @@ bottoms, slab undersides) are deleted before the lightmap unwrap.
   right, and an art-directed dim warm panel just under the deck facing the floor (invisible
   to camera and reflections) so the lower deck is never a dark void. Metals are baked as
   diffuse proxies with their albedo so brass surfaces get irradiance too.
+- **Unbaked texels are filled after the bake** (`tools/lightmap_fill.py`, called by
+  `build_level.py`). Cycles bakes a texel only if its centre falls inside a triangle. A
+  bevel segment along a hole edge is about 0.2 mm wide in UV space, less than one texel, so it
+  can miss every texel centre over part of its length. Those texels stayed at 0, and bilinear
+  filtering drew a black streak or wedge on the bevel (second_floor's window at x -12 mm had
+  one 21 mm long). The fill gives each such texel the lighting of the triangle's corners. Each
+  corner borrows from the baked texels of every face that shares it, so the bevel matches the
+  deck top and the window wall around it. About 40,000 to 47,000 texels per level; most belong
+  to faces buried inside another solid (pin and pillar ends), which no one sees.
 - Per-level extra under-deck fill (`UNDER_FILL` in `build_level.py`, bake and stills only,
   not part of the level format). It is used once: in long_way_down, a 0.032 W panel over
   x 22..75 mm, y -34..13 mm, which lifts the right column and the `lw_v2`-`lw_v1` lane.
