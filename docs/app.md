@@ -75,7 +75,7 @@ One command buffer and one submit per frame (`dxr::VkFrameRing`, 3 in flight):
 | `wood_spec` | 0.4 | 0 to 2 | key-light specular on the wood base layer x this (brass and ball unchanged); 1 = the previous look. Head-on lift on walnut about 10 % (25 % at 1), oak about 6 % (14 %). For the owner to judge |
 | `rustic` | 1 | 0 or 1 | rustic oak walls (see "Rustic wood"); 0 = the previous oiled look, for A/B |
 | `rustic_oak`, `rustic_walnut` | 1, 0 | 0 to 1 | rustic strength per wood: oak = the walls, walnut = the upper deck play surface (try 0.5 for a milder deck) |
-| `rustic_brass` | 0 | 0 to 1 | the same matte treatment on the brushed-brass frame and bezel (the outermost surround, which reads as pale wood on the panel); for A/B only |
+| `rustic_brass` | 1 | 0 to 1 | the same matte treatment on the brushed-brass frame and bezel (the outermost surround, which reads as pale wood on the panel); on by default since 2026-12-13, 0 restores the polished look |
 | `lift_start` | -1 | pad index | test hook: start the ball at rest on lift pad N (also after a restart); for checking pads |
 | `xray` | 0 | 0 or 1 | 1 forces the see-through upper deck on (screenshots, tests); see "See-through upper deck" |
 | `tilt_src` | imu | `--es tilt_src touch` (or `--ei tilt_src 1`) | touch tilt test mode (see "Touch tilt test mode"); never persisted |

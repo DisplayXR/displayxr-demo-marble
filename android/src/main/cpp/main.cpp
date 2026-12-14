@@ -585,7 +585,7 @@ read_render_options(jclass cls)
 	// rustic_walnut 0..1: the same treatment on the walnut deck (default 0 = as before).
 	g_cfg.rustic_oak = geti("rustic", 1) != 0 ? std::min(std::max(getf("rustic_oak", 1.0f), 0.0f), 1.0f) : 0.0f;
 	g_cfg.rustic_walnut = std::min(std::max(getf("rustic_walnut", 0.0f), 0.0f), 1.0f);
-	g_cfg.rustic_brass = std::min(std::max(getf("rustic_brass", 0.0f), 0.0f), 1.0f);
+	g_cfg.rustic_brass = std::min(std::max(getf("rustic_brass", 1.0f), 0.0f), 1.0f);
 	g_xray_force = geti("xray", 0) != 0;
 	LOGI("wood: rustic oak %.2f, rustic walnut %.2f; x-ray forced %s", g_cfg.rustic_oak, g_cfg.rustic_walnut,
 	     g_xray_force ? "ON (test option)" : "off");
