@@ -35,6 +35,13 @@ TILE = {"walnut": 0.128, "oak": 0.128, "brass_floor": 0.128, "brass": 0.064}   #
 FRAME_W = 0.006          # brass frame rim width outside the interior
 FRAME_TOP = 0.0          # flush with the glass
 UNDER = 0.003            # floor slab thickness below floor_z
+# Extra under-deck fill per level (bake + stills only, never in the level JSON): parts of the
+# lower floor that sit under solid deck, far from any window, read too dark on the display.
+# (x0, x1, y0, y1) in metres, energy in W. Keep it modest: the windows must still glow.
+UNDER_FILL = {
+    # lower right of long_way_down: the right column and the lw_v2-lw_v1 lane (no window above)
+    "long_way_down": [((0.022, 0.075, -0.034, 0.013), 0.032)],
+}
 
 
 def args():
@@ -420,6 +427,19 @@ def setup_lighting(scene, L):
     glow.visible_glossy = False
     glow.visible_transmission = False
     scene.collection.objects.link(glow)
+    for k, ((x0, x1, y0, y1), watts) in enumerate(UNDER_FILL.get(L.get("_file", ""), [])):
+        fd = bpy.data.lights.new("under_fill%d" % k, "AREA")
+        fd.shape = "RECTANGLE"
+        fd.size, fd.size_y = x1 - x0, y1 - y0
+        fd.energy = watts
+        fd.color = (1.0, 0.86, 0.66)
+        fo = bpy.data.objects.new("under_fill%d" % k, fd)
+        fo.location = ((x0 + x1) / 2, (y0 + y1) / 2, deck_bottom - 0.001)
+        fo.visible_camera = False
+        fo.visible_glossy = False
+        fo.visible_transmission = False
+        scene.collection.objects.link(fo)
+        print("BUILD under-deck fill", k, (x0, x1, y0, y1), watts, "W")
 
 
 def setup_cycles(scene, samples):
@@ -446,6 +466,7 @@ def main():
     lp = o["level"] if os.path.isabs(o["level"]) else os.path.join(ROOT, o["level"])
     L = json.load(open(lp))
     lname = os.path.splitext(os.path.basename(lp))[0]
+    L["_file"] = lname          # keys UNDER_FILL; not part of the level format
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     scene.unit_settings.system = "METRIC"

@@ -86,6 +86,8 @@ void Sim::reset() {
     accum_ = 0;
     events_.clear();
     gem_got_.assign(level_.gems().size(), 0);
+    lift_armed_.assign(level_.lifts().size(), 1);
+    lift_flight_ = lift_airborne_ = false;
     exit_reached_ = false;
     on_surface_ = false;
     support_id_ = kIdUnknown;
@@ -346,7 +348,8 @@ void Sim::substep(double h) {
     const double r = level_.ball_radius();
     const double m = mass_, I = inertia_;
     D3 p = ld(cur_.p), v = ld(cur_.v), w = ld(cur_.w);
-    D3 acc = ld(sub_acc_);
+    // During a lift flight the jolt pseudo-force is ignored (it would add to the launch).
+    D3 acc = lift_flight_ ? D3(g_eff_) : ld(sub_acc_);
 
     // 1. external forces
     v += acc * h;
@@ -518,6 +521,10 @@ void Sim::substep(double h) {
         }
     }
 
+    if (lift_flight_) {
+        if (!support) lift_airborne_ = true;
+        else if (lift_airborne_) lift_flight_ = lift_airborne_ = false;   // landed somewhere
+    }
     was_support_ = support;
     if (support) dropped_ = false;
     check_triggers();
@@ -548,6 +555,35 @@ void Sim::check_triggers() {
     }
 }
 
+// Lift pads: fire on a board-normal jolt while the ball rests on the pad; re-arm once it leaves.
+void Sim::check_lifts(const Input &in) {
+    const Tuning &T = tuning_;
+    const double r = level_.ball_radius();
+    D3 p = ld(cur_.p);
+    bool on_floor = on_surface_ && std::fabs(p.z - (level_.floor_z() + r)) < 1e-3;
+    double az = std::isfinite(in.linear_accel.z) ? std::fabs(double(in.linear_accel.z)) : 0.0;
+    for (size_t i = 0; i < level_.lifts().size(); ++i) {
+        const Lift &lf = level_.lifts()[i];
+        double dx = p.x - lf.pos.x, dy = p.y - lf.pos.y;
+        bool on_pad = on_floor && dx * dx + dy * dy <= double(lf.radius) * lf.radius;
+        if (!on_pad) { lift_armed_[i] = 1; continue; }
+        if (!lift_armed_[i] || lift_flight_) continue;
+        if (az < double(T.lift_trigger_g) * T.gravity || geom::len(ld(cur_.v)) > T.lift_max_speed) continue;
+        double g = double(T.gravity) * T.gravity_scale;
+        double apex = level_.lid_z() - 2 * r - T.lift_lid_margin;
+        D3 target{lf.to.x, lf.to.y, double(lf.to_z) + r};
+        D3 v0;
+        double Tf;
+        if (!geom::lift_arc(p, target, apex, g, v0, Tf)) continue;
+        st(cur_.v, v0);
+        lift_armed_[i] = 0;
+        lift_flight_ = true;
+        lift_airborne_ = false;
+        emit(EventType::LiftLaunch, Vec3{lf.pos.x, lf.pos.y, level_.floor_z()}, float(geom::len(v0)), int(i));
+        break;
+    }
+}
+
 void Sim::step(const Input &in, float dt_seconds) {
     if (!(dt_seconds > 0) || !std::isfinite(dt_seconds)) {
         update_input(in, 0);
@@ -559,6 +595,7 @@ void Sim::step(const Input &in, float dt_seconds) {
     // (a short jolt keeps its full impulse at any frame rate).
     double carry = accum_;
     update_input(in, dt);
+    if (!level_.lifts().empty()) check_lifts(in);
     D3 acc_now = D3(g_eff_) + D3(pseudo_);
     D3 acc_old(acc_frame_prev_);
     accum_ += dt;

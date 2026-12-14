@@ -27,6 +27,8 @@ enum class AudioImpact : int
 	Glass = 3, // lid tick
 	Chime = 4, // gem
 	Win = 5,   // exit reached: a short rising arpeggio
+	Lift = 6,     // lift pad launch: a brass spring thunk + a rising whoosh
+	LiftLand = 7, // the landing after a lift: a clean wood-block tock
 };
 
 bool audio_start();

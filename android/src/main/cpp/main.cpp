@@ -197,11 +197,50 @@ bool g_prefetch_ok = false;
 // Test hooks (MainActivity intent extras "level", "autowin_s").
 int g_start_level = 0;
 float g_autowin_s = 0;
+float g_autothump_s = 0;                    // test hook "autothump_s": touch mode thumps every N s (adb cannot inject a 2nd finger)
 float g_level_time_s = 0;                   // portrait rotation about z (rad), 0 or pi/2
 MaterialImages g_material_images;
 std::vector<GemDraw> g_gem_draws;
 SensorThread g_sensors;
 std::atomic<bool> g_recalibrate{false};
+
+// ─── tilt source: IMU (default) or touch (test mode, docs/app.md) ─────────
+// Touch: a one-finger drag sets the board tilt (offset from the window centre,
+// saturating at kTouchTiltMaxDeg at 40 % of the short side); release springs
+// back to level. The board visibly tilts about the screen centre on the glass;
+// the core gets world gravity in the tilted board frame. A second finger added
+// while the first is down (> 200 ms after it) is a thump. Four-finger tap
+// toggles the mode. Never persisted: every cold launch starts in IMU.
+enum TiltSrc : int { kTiltImu = 0, kTiltTouch = 1 };
+constexpr float kTouchTiltMaxDeg = 12.0f;
+constexpr float kTouchFullFrac = 0.40f;     // offset / short side for (nearly) full tilt
+constexpr float kTouchSpringW = 40.0f;      // rad/s, critically damped: settles in ~150 ms
+float kThumpG = 2.0f, kThumpS = 0.040f;     // launch options thump_g, thump_ms
+constexpr int64_t kThumpSecondFingerMs = 200;
+std::atomic<int> g_tilt_src_req{kTiltImu};  // set by the toggle (touch thread) or the launch option
+int g_tilt_src = kTiltImu;                  // render thread's current mode
+std::atomic<bool> g_touch_down{false};      // one-finger tilt drag active
+std::atomic<float> g_touch_fx{0}, g_touch_fy{0}; // finger offset / short side, x right, y up
+std::atomic<int> g_thump_req{0};
+float g_tilt_x = 0, g_tilt_y = 0, g_tilt_vx = 0, g_tilt_vy = 0; // tilt vector (rad), downhill direction
+int g_thump_seen = 0;
+int64_t g_thump_until_ns = 0;               // sim clock
+int64_t g_thump_watch_ns = 0;               // sim clock: watch the ball after a thump
+float g_thump_z0 = 0, g_thump_zmax = 0;
+bool g_thump_left = false;
+
+// ─── see-through upper deck ("x-ray", docs/app.md) ──────────────────────────
+// IMU mode: one finger held still (< 12 px) for 350 ms. Touch-tilt mode (one
+// finger is the tilt): two fingers put down together (within 200 ms, so not a
+// thump) and held still for 350 ms. Fades in/out over 150 ms. Launch option
+// xray 1 forces it on (screenshots / tests).
+constexpr int64_t kXrayHoldNs = 350'000'000;
+constexpr float kXrayMovePx = 12.0f, kXrayFadeS = 0.15f;
+std::atomic<bool> g_xray_armed{false};
+std::atomic<int64_t> g_xray_t0_ns{0};
+bool g_xray_force = false;
+float g_xray_lin = 0;   // 0..1 linear ramp (render thread)
+bool g_xray_on_logged = false;
 float g_last_canvas_m_w = 0, g_last_canvas_m_h = 0; // from XrViewDisplayRawDXR
 XrTime g_last_display_time = 0;
 float g_time_s = 0;
@@ -244,6 +283,54 @@ float g_glint_t = -1;              // 0..1 along the path (< 0: none)
 constexpr float kGlintS = 0.7f;
 V3 g_ripple_pos{0, 0, 0};
 float g_ripple_age = -1;
+// Lift pads (docs/app.md "Lift pads").
+LiftFx g_lift_fx;
+bool g_lift_flying = false;   // launched, waiting for the landing cue
+int g_lift_start = -1;        // test hook "lift_start": start the ball on pad N (and after a restart)
+float g_lift_pulse_t = 0;
+
+void
+build_lift_draws()
+{
+	g_lift_fx = LiftFx{};
+	g_lift_flying = false;
+	const float r = g_level.ball_radius(), fz = g_level.floor_z();
+	for (const marble::Lift &l : g_level.lifts()) {
+		LiftDraw d;
+		d.pad = V3{l.pos.x, l.pos.y, fz};
+		d.active_r = l.radius;
+		d.plate_r = std::max(l.radius + 0.0024f, 1.3f * r);
+		d.to = V3{l.to.x, l.to.y, l.to_z};
+		// Ballistic path of the ball's centre: pad -> to, apex under the lid (core contract).
+		const float z0 = fz + r, z1 = l.to_z + r, za = g_level.lid_z() - 2.0f * r - 0.001f;
+		const float D = std::max(za - z0, 1e-4f), E = z1 - z0;
+		const float B = 4.0f * D - 2.0f * E;
+		const float a = 0.5f * (B + std::sqrt(std::max(B * B - 4.0f * E * E, 0.0f)));
+		const float b = a + E;
+		for (int k = 0; k < kLiftArcPoints; ++k) {
+			const float u = k / (float)(kLiftArcPoints - 1);
+			d.arc[k] = V3{l.pos.x + (l.to.x - l.pos.x) * u, l.pos.y + (l.to.y - l.pos.y) * u, z0 + b * u - a * u * u};
+		}
+		g_lift_fx.pads.push_back(d);
+		LOGI("lift pad '%s': (%.1f, %.1f) mm, radius %.1f mm (drawn %.1f), lands at (%.1f, %.1f, %.1f) mm", l.id.c_str(),
+		     l.pos.x * 1e3f, l.pos.y * 1e3f, l.radius * 1e3f, d.plate_r * 1e3f, l.to.x * 1e3f, l.to.y * 1e3f,
+		     l.to_z * 1e3f);
+	}
+}
+
+// Test hook: put the ball at rest on pad g_lift_start.
+void
+apply_lift_start()
+{
+	if (g_lift_start < 0 || !g_sim) return;
+	if ((size_t)g_lift_start >= g_level.lifts().size()) {
+		LOGW("test hook lift_start %d: level has %zu pads", g_lift_start, g_level.lifts().size());
+		return;
+	}
+	const marble::Lift &l = g_level.lifts()[(size_t)g_lift_start];
+	g_sim->set_ball_state({l.pos.x, l.pos.y, g_level.floor_z() + g_level.ball_radius()}, {0, 0, 0});
+	LOGW("test hook: ball placed on lift pad %d '%s'", g_lift_start, l.id.c_str());
+}
 bool g_on_locked_exit = false;
 float g_open_target = 0;
 float
@@ -323,6 +410,7 @@ audio_on_event(const marble::Event &e)
 		break;
 	case marble::EventType::GemCollected: audio_impact(AudioImpact::Chime, 1.0f, pan); break;
 	case marble::EventType::ExitReached: audio_impact(AudioImpact::Win, 1.0f, pan); break;
+	case marble::EventType::LiftLaunch: audio_impact(AudioImpact::Lift, 1.0f, pan); break;
 	default: break;
 	}
 }
@@ -480,8 +568,46 @@ read_render_options(jclass cls)
 	g_cfg.wood = (uint32_t)geti("wood", (int)g_cfg.wood) & kWoodAll;
 	g_cfg.relief_gain = std::min(std::max(getf("relief_gain", g_cfg.relief_gain), 0.0f), 8.0f);
 	g_cfg.wood_spec = std::min(std::max(getf("wood_spec", g_cfg.wood_spec), 0.0f), 2.0f);
+	// rustic: 1 (default) = rustic oak walls, 0 = the previous oiled look (A/B).
+	// rustic_walnut 0..1: the same treatment on the walnut deck (default 0 = as before).
+	g_cfg.rustic_oak = geti("rustic", 1) != 0 ? std::min(std::max(getf("rustic_oak", 1.0f), 0.0f), 1.0f) : 0.0f;
+	g_cfg.rustic_walnut = std::min(std::max(getf("rustic_walnut", 0.0f), 0.0f), 1.0f);
+	g_cfg.rustic_brass = std::min(std::max(getf("rustic_brass", 0.0f), 0.0f), 1.0f);
+	g_xray_force = geti("xray", 0) != 0;
+	LOGI("wood: rustic oak %.2f, rustic walnut %.2f; x-ray forced %s", g_cfg.rustic_oak, g_cfg.rustic_walnut,
+	     g_xray_force ? "ON (test option)" : "off");
 	g_adpf = geti("adpf", 1) != 0;
 	g_fif = (uint32_t)std::min(std::max(geti("fif", (int)g_fif), 2), 4);
+	{
+		// tilt_src: "imu" (default) or "touch"; --ei tilt_src 1 also selects touch. Never persisted.
+		std::string src = "imu";
+		jmethodID gs = g_render_env->GetMethodID(cls, "getStringOption", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;");
+		if (gs == nullptr) {
+			g_render_env->ExceptionClear();
+		} else {
+			jstring jn = g_render_env->NewStringUTF("tilt_src"), jd = g_render_env->NewStringUTF("imu");
+			jstring jr = (jstring)g_render_env->CallObjectMethod(g_activity, gs, jn, jd);
+			if (g_render_env->ExceptionCheck()) {
+				g_render_env->ExceptionClear();
+			} else if (jr != nullptr) {
+				const char *c = g_render_env->GetStringUTFChars(jr, nullptr);
+				if (c) src = c;
+				g_render_env->ReleaseStringUTFChars(jr, c);
+				g_render_env->DeleteLocalRef(jr);
+			}
+			g_render_env->DeleteLocalRef(jn);
+			g_render_env->DeleteLocalRef(jd);
+		}
+		const bool touch = src == "touch" || geti("tilt_src", 0) == 1;
+		g_autothump_s = std::max(0.0f, getf("autothump_s", 0.0f));
+		g_lift_start = geti("lift_start", -1);
+		if (g_lift_start >= 0) LOGW("test hook: start on lift pad %d", g_lift_start);
+		kThumpG = std::min(std::max(getf("thump_g", kThumpG), 0.5f), 3.0f); // the core clamps the pseudo-force at 3 g
+		kThumpS = std::min(std::max(getf("thump_ms", kThumpS * 1e3f), 10.0f), 100.0f) * 1e-3f;
+		if (g_autothump_s > 0) LOGW("test hook: thump every %.1f s in touch mode", g_autothump_s);
+		g_tilt_src_req.store(touch ? kTiltTouch : kTiltImu);
+		LOGW("tilt source option: %s", touch ? "touch" : "imu");
+	}
 	LOGW("pacing options: frames in flight %u, ADPF %s", g_fif, g_adpf ? "on" : "off");
 	g_cfg.crystal = (uint32_t)geti("crystal", (int)g_cfg.crystal) & kCrystalAll;
 	g_depth_override_mm = getf("depth_mm", -1000.0f);
@@ -564,7 +690,7 @@ struct FrameStats
 	double interval_ms_sum = 0, interval_ms_max = 0;
 	int64_t last_frame_ns = 0;
 	uint64_t last_grav = 0, last_lin = 0, last_rot = 0, last_acc = 0;
-	uint32_t events[8] = {};
+	uint32_t events[16] = {}; // indexed by marble::EventType
 	bool last_tracking = false;
 };
 FrameStats g_stats;
@@ -581,6 +707,7 @@ event_name(marble::EventType t)
 	case marble::EventType::GemCollected: return "GemCollected";
 	case marble::EventType::ExitReached: return "ExitReached";
 	case marble::EventType::RollTick: return "RollTick";
+	case marble::EventType::LiftLaunch: return "LiftLaunch";
 	}
 	return "?";
 }
@@ -656,6 +783,8 @@ apply_level(std::unique_ptr<LoadedLevel> L)
 	g_level_stem = L->stem;
 	g_level = L->level;
 	g_sim.reset(new marble::Sim(g_level));
+	build_lift_draws();
+	apply_lift_start();
 	g_gem_draws.clear();
 	for (size_t gi = 0; gi < g_level.gems().size(); ++gi) {
 		const marble::Gem &g = g_level.gems()[gi];
@@ -1507,6 +1636,41 @@ update_fx(float dt)
 		g_ripple_age += dt;
 		if (g_ripple_age > 0.15f) g_ripple_age = -1;
 	}
+	// Lift pads: glow (faint idle, slow pulse when the ball is near on the lower
+	// floor, steady when it would fire), landing marker, bursts, flight streak.
+	if (g_sim && !g_lift_fx.pads.empty()) {
+		g_lift_pulse_t += dt;
+		const marble::Vec3 bc = g_sim->ball_center(), bv = g_sim->ball_velocity();
+		const float r = g_level.ball_radius();
+		const bool low = bc.z < g_level.floor_z() + r + 0.001f;
+		const float speed = std::sqrt(bv.x * bv.x + bv.y * bv.y + bv.z * bv.z);
+		for (size_t i = 0; i < g_lift_fx.pads.size(); ++i) {
+			LiftDraw &d = g_lift_fx.pads[i];
+			const marble::Lift &l = g_level.lifts()[i];
+			const float dist = std::hypot(bc.x - l.pos.x, bc.y - l.pos.y);
+			const bool armed = g_sim->lift_armed(i) && !g_sim->lift_in_flight();
+			const bool on = armed && low && dist <= l.radius;
+			const bool ready = on && speed <= 0.15f;
+			const bool near = armed && low && dist < 0.03f;
+			float target = 0.10f;
+			if (ready) target = 1.0f;
+			else if (on) target = 0.75f;
+			else if (near) target = 0.32f + 0.22f * std::sin(6.2832f * 0.7f * g_lift_pulse_t);
+			d.glow += (target - d.glow) * std::min(1.0f, dt / 0.08f);
+			const float mt = on ? 1.0f : 0.0f;
+			d.marker += (mt - d.marker) * std::min(1.0f, dt / 0.2f);
+		}
+		LiftFx &f = g_lift_fx;
+		if (f.burst_age >= 0 && (f.burst_age += dt) > 0.35f) f.burst_age = -1;
+		if (f.land_age >= 0 && (f.land_age += dt) > 0.3f) f.land_age = -1;
+		if (g_sim->lift_in_flight()) {
+			for (int k = 7; k > 0; --k) f.trail[k] = f.trail[k - 1];
+			f.trail[0] = V3{bc.x, bc.y, bc.z};
+			f.trail_n = std::min(f.trail_n + 1, 8);
+		} else if (f.trail_n > 0) {
+			f.trail_n--; // the streak drains after landing
+		}
+	}
 	if (g_glint_t >= 0) {
 		g_glint_t += dt / kGlintS;
 		if (g_glint_t > 1) g_glint_t = -1;
@@ -1610,12 +1774,78 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 		in.linear_accel = {a.x, a.y, a.z};
 	};
 	set_accel(g_motion_now[g_jolt_src]);
+
+	// ---- tilt source switch (four-finger tap or launch option).
+	const int want_src = g_tilt_src_req.load();
+	if (want_src != g_tilt_src) {
+		g_tilt_src = want_src;
+		g_tilt_x = g_tilt_y = g_tilt_vx = g_tilt_vy = 0;
+		g_thump_until_ns = g_thump_watch_ns = 0;
+		g_thump_seen = g_thump_req.load();
+		if (g_tilt_src == kTiltTouch) {
+			const marble::Vec3 flat{0, 0, -9.81f};
+			g_sim->recalibrate(flat); // flat = level: true-gravity mode, no tare
+		} else {
+			g_sim->recalibrate(in.gravity); // the pose the device is in now becomes level
+		}
+		LOGW("tilt source: %s (%s)", g_tilt_src == kTiltTouch ? "TOUCH" : "IMU",
+		     g_tilt_src == kTiltTouch ? "one-finger drag tilts, second finger = thump, four-finger tap = back to IMU"
+		                              : "device tilt; the current pose was taken as level");
+		haptic_pulse(HapticType::Event, 0.6f, 0.0f);
+	}
+	if (g_tilt_src == kTiltTouch) {
+		// Target tilt from the finger (soft knee: ~84 % of max at 40 % of the short side).
+		float tx = 0, ty = 0;
+		if (g_touch_down.load()) {
+			const float fx = g_touch_fx.load(), fy = g_touch_fy.load();
+			const float r = std::sqrt(fx * fx + fy * fy) / kTouchFullFrac;
+			if (r > 1e-4f) {
+				const float th = kTouchTiltMaxDeg * 0.0174533f * r / std::pow(1.0f + r * r * r * r, 0.25f);
+				tx = th * fx / (r * kTouchFullFrac);
+				ty = th * fy / (r * kTouchFullFrac);
+			}
+		}
+		// Critically damped spring toward the target, exact for this dt.
+		auto spring = [&](float &x, float &v, float target) {
+			const float w = kTouchSpringW, e = std::exp(-w * dt);
+			const float x0 = x - target, c = v + w * x0;
+			x = target + (x0 + c * dt) * e;
+			v = (c - w * (x0 + c * dt)) * e;
+		};
+		spring(g_tilt_x, g_tilt_vx, tx);
+		spring(g_tilt_y, g_tilt_vy, ty);
+		// World gravity (into the screen) in the tilted board frame: R^T (0,0,-g),
+		// R = rotation about z x d by |t| (the downhill side goes away from the viewer).
+		const float th = std::sqrt(g_tilt_x * g_tilt_x + g_tilt_y * g_tilt_y);
+		V3 gb{0, 0, -9.81f};
+		if (th > 1e-6f) {
+			const float dx = g_tilt_x / th, dy = g_tilt_y / th, sth = std::sin(th), cth = std::cos(th);
+			gb = V3{9.81f * sth * dx, 9.81f * sth * dy, -9.81f * cth};
+		}
+		const V3 gl = to_level(gb);
+		in.gravity = {gl.x, gl.y, gl.z};
+		in.linear_accel = {0, 0, 0};
+		static uint32_t s_tilt_log = 0;
+		static float s_last_logged = -1;
+		if (std::fabs(th - s_last_logged) > 0.0175f && s_tilt_log++ < 2000) {
+			s_last_logged = th;
+			LOGI("touch tilt: %.1f deg toward (%.2f, %.2f) (finger %s, offset %.2f/%.2f of the short side)",
+			     th * 57.2958f, th > 1e-6f ? g_tilt_x / th : 0.0f, th > 1e-6f ? g_tilt_y / th : 0.0f,
+			     g_touch_down.load() ? "down" : "up", g_touch_fx.load(), g_touch_fy.load());
+		}
+	}
+	if (g_recalibrate.load() && g_tilt_src == kTiltTouch) {
+		g_recalibrate.store(false); // no IMU pose to take in touch mode
+		LOGI("recalibrate ignored: touch tilt mode");
+	}
 	if (g_recalibrate.exchange(false)) {
 		g_sim->recalibrate(in.gravity);
 		LOGI("recalibrate (double tap): gravity now (%.2f, %.2f, %.2f) (level frame)", g.x, g.y, g.z);
 	}
 	if (g_restart.exchange(false)) {
 		g_sim->reset();
+		build_lift_draws();
+		apply_lift_start();
 		for (GemDraw &gd : g_gem_draws) {
 			gd.visible = true;
 			gd.burst = -1;
@@ -1651,6 +1881,53 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 		return;
 	}
 	double stepped = 0;
+	if (g_tilt_src == kTiltTouch) {
+		for (const MotionSample &m : samples) g_motion_now[m.kind & 1] = m.accel; // IMU ignored
+		static float s_next_autothump = -1;
+		if (g_autothump_s > 0) {
+			if (s_next_autothump < 0) s_next_autothump = g_level_time_s + g_autothump_s;
+			if (g_level_time_s >= s_next_autothump) {
+				s_next_autothump = g_level_time_s + g_autothump_s;
+				g_thump_req.fetch_add(1);
+			}
+		}
+		const int req = g_thump_req.load();
+		if (req != g_thump_seen) {
+			g_thump_seen = req;
+			g_thump_until_ns = g_sim_clock_ns + (int64_t)(kThumpS * 1e9f);
+			g_thump_watch_ns = g_sim_clock_ns + 1'000'000'000LL;
+			g_thump_z0 = g_thump_zmax = g_sim->ball_center().z;
+			g_thump_left = false;
+			LOGW("thump: %.1f g for %.0f ms along the board normal (ball z %.1f mm, %s)", kThumpG, kThumpS * 1e3f,
+			     g_thump_z0 * 1e3f, g_sim->on_surface() ? "on a surface" : "in the air");
+			haptic_pulse(HapticType::Land, 0.8f, 0.0f);
+		}
+		while (target > g_sim_clock_ns) {
+			int64_t next = std::min(target, g_sim_clock_ns + 2'000'000);
+			if (g_thump_until_ns > g_sim_clock_ns && g_thump_until_ns < next) next = g_thump_until_ns;
+			// Pseudo-force = -linear_accel: an upward (board-normal) push of kThumpG g.
+			const float a = g_thump_until_ns > g_sim_clock_ns ? -kThumpG * 9.81f : 0.0f;
+			in.linear_accel = {0, 0, a};
+			const double h = (next - g_sim_clock_ns) / 1e9;
+			g_sim->step(in, (float)h);
+			stepped += h;
+			g_sim_clock_ns = next;
+			if (g_thump_watch_ns > g_sim_clock_ns) {
+				const float z = g_sim->ball_center().z;
+				g_thump_zmax = std::max(g_thump_zmax, z);
+				if (!g_thump_left && !g_sim->on_surface()) {
+					g_thump_left = true;
+					LOGW("thump: ball left the surface");
+				}
+			} else if (g_thump_watch_ns != 0) {
+				g_thump_watch_ns = 0;
+				LOGW("thump: ball rose %.1f mm (z %.1f -> peak %.1f mm), now %s at z %.1f mm", (g_thump_zmax - g_thump_z0) * 1e3f,
+				     g_thump_z0 * 1e3f, g_thump_zmax * 1e3f, g_sim->on_surface() ? "on a surface" : "in the air",
+				     g_sim->ball_center().z * 1e3f);
+			}
+		}
+		samples.clear();
+	}
 	for (const MotionSample &m : samples) {
 		if (m.ts_ns > target) {
 			g_motion_hold.push_back(m);
@@ -1684,7 +1961,7 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 	while ((n = g_sim->poll_events(ev, 64)) > 0) {
 		for (size_t i = 0; i < n; ++i) {
 			const marble::Event &e = ev[i];
-			g_stats.events[(int)e.type & 7]++;
+			g_stats.events[(int)e.type & 15]++;
 			audio_on_event(e);
 			switch (e.type) {
 			case marble::EventType::WallHit:
@@ -1704,6 +1981,14 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 				               e.impulse);
 				if (e.type == marble::EventType::Land) {
 					LOGI("event Land on %d impulse %.4f N*s", e.id, e.impulse);
+					if (g_lift_flying && !g_sim->lift_in_flight()) {
+						g_lift_flying = false;
+						g_lift_fx.land_pos = V3{e.pos.x, e.pos.y, e.pos.z + 0.0002f};
+						g_lift_fx.land_age = 0;
+						audio_impact(AudioImpact::LiftLand, 1.0f, pan_of(e.pos, g_last_scale));
+						LOGW("lift landing: on solid %d at (%.1f, %.1f, %.1f) mm", e.id, e.pos.x * 1e3f, e.pos.y * 1e3f,
+						     e.pos.z * 1e3f);
+					}
 				}
 				break;
 			case marble::EventType::GemCollected:
@@ -1724,6 +2009,15 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 				haptic_hit(0.004f);
 				break;
 			case marble::EventType::Drop: LOGI("event Drop through hole %d at %.3f m/s", e.id, e.impulse); break;
+			case marble::EventType::LiftLaunch:
+				g_lift_flying = true;
+				g_lift_fx.burst_pos = V3{e.pos.x, e.pos.y, e.pos.z + g_level.ball_radius()};
+				g_lift_fx.burst_age = 0;
+				g_lift_fx.trail_n = 0;
+				haptic_pulse(HapticType::Thunk, 1.0f, e.impulse);
+				LOGW("event LiftLaunch: pad %d at %.3f m/s (%s)", e.id, e.impulse,
+				     g_tilt_src == kTiltTouch ? "touch mode" : "IMU mode");
+				break;
 			case marble::EventType::ExitReached: {
 				LOGI("event ExitReached: level %d '%s' complete (%zu/%zu gems); next level in %.1f s", g_level_index,
 				     g_level.name().c_str(), g_sim->gems_collected(), g_level.gems().size(), kWinPauseS);
@@ -1828,8 +2122,12 @@ struct FitResult
 {
 	float scale = 1, free_scale = 1, margin_x_mm = 0, margin_y_mm = 0;
 };
+// lift_rad > 0 (touch tilt mode): the board may tilt by up to this angle in any
+// direction about the screen centre, which raises a corner at radius rho by up
+// to rho sin(lift); the check uses that raised height at the full lateral extent
+// (conservative: the lateral extent shrinks by cos(lift) at the same time).
 FitResult
-fit_level(float canvas_w, float canvas_h, bool rotated, float depth_m)
+fit_level(float canvas_w, float canvas_h, bool rotated, float depth_m, float lift_rad = 0.0f)
 {
 	FitResult r;
 	const float D = g_view_mm * 1e-3f;
@@ -1838,7 +2136,12 @@ fit_level(float canvas_w, float canvas_h, bool rotated, float depth_m)
 	const float El[2] = {(rotated ? g_head_y_mm : g_head_x_mm) * 1e-3f, (rotated ? g_head_x_mm : g_head_y_mm) * 1e-3f};
 	const float rim[2] = {g_rim_hw, g_rim_hh}, frame[2] = {g_frame_hw, g_frame_hh};
 	const float top = g_frame_mm > 0.0f ? frame_top_z(g_level) : g_level.lid_z();
-	const float zr = std::max(0.0f, top + depth_m), zf = std::max(0.0f, depth_m);
+	const float sl = std::sin(lift_rad);
+	const float lift_r = sl * std::sqrt(g_rim_hw * g_rim_hw + g_rim_hh * g_rim_hh);
+	const float lift_f = sl * std::sqrt(g_frame_hw * g_frame_hw + g_frame_hh * g_frame_hh);
+	const float lift_b = sl * 0.5f * std::sqrt(g_level.interior_width() * g_level.interior_width() +
+	                                           g_level.interior_height() * g_level.interior_height());
+	const float zr = std::max(0.0f, top + depth_m + lift_r), zf = std::max(0.0f, depth_m + lift_f);
 	// With frame_mm the ball can rise above the frame (up to lid_z): check its
 	// highest reachable point at its outermost reachable position too.
 	const float br = g_level.ball_radius();
@@ -1851,8 +2154,8 @@ fit_level(float canvas_w, float canvas_h, bool rotated, float depth_m)
 		r.free_scale = std::min(r.free_scale, Wl[k] / base);
 		r.scale = std::min({r.scale, Wl[k] / base, Wl[k] / (rim[k] + zr * g), Wl[k] / (frame[k] + zf * g)});
 		if (g_frame_mm > 0.0f) {
-			const float zt = std::max(0.0f, g_level.lid_z() + depth_m);      // ball top, centre at hw - r
-			const float ze = std::max(0.0f, g_level.lid_z() - br + depth_m); // ball edge at hw
+			const float zt = std::max(0.0f, g_level.lid_z() + depth_m + lift_b);      // ball top, centre at hw - r
+			const float ze = std::max(0.0f, g_level.lid_z() - br + depth_m + lift_b); // ball edge at hw
 			r.scale = std::min({r.scale, Wl[k] / (half[k] - br + zt * g), Wl[k] / (half[k] + ze * g)});
 		}
 	}
@@ -1875,6 +2178,26 @@ clamp_depth_for_inset(float canvas_w, float canvas_h, bool rotated, float want_m
 	if (want_mm <= 0 || ok(want_mm)) return want_mm;
 	float lo = 0, hi = want_mm;
 	for (int i = 0; i < 20; ++i) {
+		const float mid = 0.5f * (lo + hi);
+		(ok(mid) ? lo : hi) = mid;
+	}
+	return lo;
+}
+
+// Touch tilt mode: the requested depth if the tilted board still fits at >= 80 %
+// of its no-inset size, else the largest depth (down to 40 mm behind the glass)
+// that does: the board is pushed back first, and only then shrinks.
+float
+touch_depth_for_inset(float canvas_w, float canvas_h, bool rotated, float want_mm, float lift_rad)
+{
+	auto ok = [&](float mm) {
+		const FitResult f = fit_level(canvas_w, canvas_h, rotated, mm * 1e-3f, lift_rad);
+		return f.scale >= 0.8f * f.free_scale;
+	};
+	if (ok(want_mm)) return want_mm;
+	float lo = -40.0f, hi = want_mm;
+	if (!ok(lo)) return lo;
+	for (int i = 0; i < 24; ++i) {
 		const float mid = 0.5f * (lo + hi);
 		(ok(mid) ? lo : hi) = mid;
 	}
@@ -2053,12 +2376,24 @@ render_frame()
 		// more than ~20 %), then the largest scale that keeps everything in front
 		// of the glass inside the screen for the head range.
 		const float want_mm = g_depth_mm.load();
-		const float depth_mm = clamp_depth_for_inset(canvas_w, canvas_h, rot != 0, want_mm);
-		const FitResult fit = fit_level(canvas_w, canvas_h, rot != 0, depth_mm * 1e-3f);
+		const bool touch_tilt = g_tilt_src == kTiltTouch;
+		const float lift = touch_tilt ? kTouchTiltMaxDeg * 0.0174533f : 0.0f;
+		const float depth_mm = touch_tilt ? touch_depth_for_inset(canvas_w, canvas_h, rot != 0, want_mm, lift)
+		                                  : clamp_depth_for_inset(canvas_w, canvas_h, rot != 0, want_mm);
+		const FitResult fit = fit_level(canvas_w, canvas_h, rot != 0, depth_mm * 1e-3f, lift);
 		const float scale = fit.scale;
 		static float s_logged_mm = -1e9f, s_logged_cw = 0;
+		static int s_logged_src = -1;
 		const bool settled = g_depth_settled.exchange(false);
-		if (settled || s_logged_mm < -1e8f || s_logged_cw != canvas_w) {
+		if (settled || s_logged_mm < -1e8f || s_logged_cw != canvas_w || s_logged_src != g_tilt_src) {
+			s_logged_src = g_tilt_src;
+			if (touch_tilt) {
+				const FitResult f0 = fit_level(canvas_w, canvas_h, rot != 0, want_mm * 1e-3f);
+				LOGW("touch tilt inset: max tilt %.0f deg; depth %.1f mm (requested %.1f), scale %.3f (IMU mode at the "
+				     "requested depth: %.3f), board at %.0f%% of its no-inset fit, margin at the rim %.1f / %.1f mm",
+				     kTouchTiltMaxDeg, depth_mm, want_mm, fit.scale, f0.scale, 100.0f * fit.scale / fit.free_scale,
+				     fit.margin_x_mm, fit.margin_y_mm);
+			}
 			LOGI("depth offset: %.1f mm (level units; requested %.1f%s), upper deck %.1f mm in front of the glass, lower "
 			     "floor %.1f mm behind (physical: x%.3f); frame inset: board at %.0f%% of its no-inset fit, margin at the "
 			     "rim %.1f mm (x) / %.1f mm (y) of screen, head range +-%.0f/%.0f mm at %.0f mm",
@@ -2094,6 +2429,20 @@ render_frame()
 		in.z_offset = depth_mm * 1e-3f * scale;
 		in.glass_to_scene = m4_from_m3_t(level_rot, {0, 0, 0}, scale);
 		in.level_to_scene = m4_from_m3_t(level_rot, {0, 0, in.z_offset}, scale);
+		if (touch_tilt) {
+			// Board-attached geometry tilts about the screen centre on the glass; the
+			// glass-anchored bezel (glass_to_scene) and the lighting stay put.
+			const float th = std::sqrt(g_tilt_x * g_tilt_x + g_tilt_y * g_tilt_y);
+			if (th > 1e-6f) {
+				const V3 ax = normalize(V3{-g_tilt_y, g_tilt_x, 0}); // z x downhill
+				const float c = std::cos(th), sn = std::sin(th), t = 1 - c;
+				const M3 R = m3_from_cols({t * ax.x * ax.x + c, t * ax.x * ax.y + sn * ax.z, t * ax.x * ax.z - sn * ax.y},
+				                          {t * ax.x * ax.y - sn * ax.z, t * ax.y * ax.y + c, t * ax.y * ax.z + sn * ax.x},
+				                          {t * ax.x * ax.z + sn * ax.y, t * ax.y * ax.z - sn * ax.x, t * ax.z * ax.z + c});
+				in.level_rot = mul(R, level_rot);
+				in.level_to_scene = mul(m4_from_m3_t(R, {0, 0, 0}), in.level_to_scene);
+			}
+		}
 		in.env_rot = environment_rotation(snap, rotation);
 		const marble::Vec3 bc = g_sim->ball_center();
 		const marble::Quat bq = g_sim->ball_rotation();
@@ -2107,6 +2456,7 @@ render_frame()
 		in.exit_fx.flicker = g_exit_fx.flicker;
 		in.ripple_pos = g_ripple_pos;
 		in.ripple_age = g_ripple_age;
+		in.lifts = &g_lift_fx;
 		in.ball_radius = g_level.ball_radius();
 		in.gems = &g_gem_draws;
 		in.has_exit = g_level.has_exit();
@@ -2121,6 +2471,17 @@ render_frame()
 			}
 		}
 		in.time_s = g_time_s;
+		{
+			const bool held = g_xray_armed.load() && now_ns() - g_xray_t0_ns.load() >= kXrayHoldNs;
+			const bool want = held || g_xray_force;
+			g_xray_lin = std::min(1.0f, std::max(0.0f, g_xray_lin + (want ? dt : -dt) / kXrayFadeS));
+			in.xray = g_xray_lin * g_xray_lin * (3.0f - 2.0f * g_xray_lin);
+			if (want != g_xray_on_logged) {
+				g_xray_on_logged = want;
+				LOGI("x-ray: %s (%s)", want ? "ON" : "off",
+				     g_xray_force ? "launch option" : (g_tilt_src == kTiltTouch ? "two-finger hold" : "long press"));
+			}
+		}
 
 		XrSwapchainImageAcquireInfo acq = {XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
 		uint32_t img = 0;
@@ -2250,10 +2611,54 @@ process_touch_event(int32_t action, float x, float y, int32_t pointers, int64_t 
 	static float down_x = 0, down_y = 0;
 	static int64_t last_up_ms = 0, down_ms = 0, three_ms = 0;
 	static int32_t max_pointers = 0;
+	static bool thump_gesture = false; // touch mode: the second finger came late = thump, not depth drag
+	const bool touch_mode = g_tilt_src_req.load() == kTiltTouch;
+	// Touch tilt: offset of the primary finger from the window centre.
+	auto set_touch = [&](bool down) {
+		const WindowRectSample r = g_win_rect;
+		const float shortside = (float)std::max(1, std::min(r.w, r.h));
+		g_touch_fx.store((x - (r.x + 0.5f * r.w)) / shortside);
+		g_touch_fy.store(-(y - (r.y + 0.5f * r.h)) / shortside);
+		g_touch_down.store(down);
+	};
+	if (touch_mode) {
+		if (action == AMOTION_EVENT_ACTION_DOWN) {
+			thump_gesture = false;
+			set_touch(true);
+		} else if (action == AMOTION_EVENT_ACTION_MOVE && (pointers == 1 || thump_gesture)) {
+			set_touch(true);
+		} else if (action == AMOTION_EVENT_ACTION_POINTER_DOWN && pointers == 2 && max_pointers == 1 &&
+		           time_ms - down_ms > kThumpSecondFingerMs) {
+			thump_gesture = true;
+			g_thump_req.fetch_add(1);
+		} else if (action == AMOTION_EVENT_ACTION_UP || action == AMOTION_EVENT_ACTION_CANCEL) {
+			g_touch_down.store(false);
+		} else if (action == AMOTION_EVENT_ACTION_POINTER_DOWN && !thump_gesture) {
+			g_touch_down.store(false); // two fingers together: depth drag / taps, no tilt
+		}
+	}
+	// X-ray hold (see the globals): arm, then disarm on movement / any finger change.
+	static float xray_x0 = 0, xray_y0 = 0;
+	auto xray_arm = [&]() {
+		xray_x0 = x;
+		xray_y0 = y;
+		g_xray_t0_ns.store(now_ns());
+		g_xray_armed.store(true);
+	};
+	if (action == AMOTION_EVENT_ACTION_DOWN) {
+		if (!touch_mode) xray_arm(); else g_xray_armed.store(false);
+	} else if (action == AMOTION_EVENT_ACTION_POINTER_DOWN) {
+		if (touch_mode && pointers == 2 && max_pointers == 1 && time_ms - down_ms <= kThumpSecondFingerMs) xray_arm();
+		else g_xray_armed.store(false);
+	} else if (action == AMOTION_EVENT_ACTION_MOVE) {
+		if (g_xray_armed.load() && std::hypot(x - xray_x0, y - xray_y0) > kXrayMovePx) g_xray_armed.store(false);
+	} else {
+		g_xray_armed.store(false); // UP, POINTER_UP, CANCEL
+	}
 	// Two-finger vertical drag: depth offset (up = further out of the screen).
 	static bool two_active = false;
 	static float two_y0 = 0, two_mm0 = 0;
-	if (action == AMOTION_EVENT_ACTION_MOVE && pointers == 2 && max_pointers == 2) {
+	if (action == AMOTION_EVENT_ACTION_MOVE && pointers == 2 && max_pointers == 2 && !thump_gesture) {
 		if (!two_active) {
 			two_active = true;
 			two_y0 = y;
@@ -2278,6 +2683,13 @@ process_touch_event(int32_t action, float x, float y, int32_t pointers, int64_t 
 		max_pointers = std::max(max_pointers, pointers);
 		if (pointers >= 3 && three_ms == 0) three_ms = time_ms;
 	} else if (action == AMOTION_EVENT_ACTION_UP) {
+		if (max_pointers >= 4) {
+			if (time_ms - down_ms < 600) {
+				g_tilt_src_req.store(g_tilt_src_req.load() == kTiltTouch ? kTiltImu : kTiltTouch);
+			}
+			last_up_ms = 0;
+			return;
+		}
 		if (max_pointers >= 3) {
 			if (three_ms != 0 && time_ms - down_ms < 600) {
 				g_restart.store(true);
@@ -2290,7 +2702,7 @@ process_touch_event(int32_t action, float x, float y, int32_t pointers, int64_t 
 			return;
 		}
 		const float moved = std::fabs(x - down_x) + std::fabs(y - down_y);
-		if (moved > 40.0f) {
+		if (moved > 40.0f || time_ms - down_ms >= kXrayHoldNs / 1000000) { // a hold is not a tap
 			last_up_ms = 0;
 			return;
 		}

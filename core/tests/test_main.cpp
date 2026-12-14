@@ -739,6 +739,191 @@ void test_sideways_jolt_skids_then_rolls() {
     CHECK(slip(s) < 1e-3, "rolling at the end (slip %.3g)", slip(s));
 }
 
+// Lift test level: shipped geometry (lid 25 mm, floor -20 mm, r 4.5 mm), a 30 x 30 mm hole over a
+// 3 mm pad, landing 20 mm past the hole's far edge.
+const char *kLiftLevel = R"({ "name": "Lift test", "interior": { "width": 0.150, "height": 0.068 }, "floor_z": -0.020, "lid_z": 0.025,
+  "ball": { "radius": 0.0045, "start": [0.0, 0.0, -0.020] },
+  "solids": [ { "id": "deck0", "kind": "deck", "material": "walnut", "min": [-0.075, -0.034, -0.0045], "max": [0.075, 0.034, -0.0005] } ],
+  "holes": [ { "solid": "deck0", "shape": "rect", "min": [-0.010, -0.015], "max": [0.020, 0.015] } ],
+  "lifts": [ { "id": "lift0", "pos": [0.0, 0.0], "radius": 0.003, "to": [0.040, 0.0] } ] })";
+
+std::string without_lifts(const char *json) {
+    std::string j = json;
+    size_t p = j.find(",\n  \"lifts\"");
+    if (p == std::string::npos) { std::printf("    test bug: no lifts key\n"); std::exit(2); }
+    return j.substr(0, p) + " }";
+}
+
+struct LiftRun { int launches = 0, lands = 0, floor_hits = 0; bool launch_before_land = false; Vec3 land_pos{0, 0, 0};
+                 float launch_speed = 0, max_top = -1; };
+
+// Rest on the pad, then one 60 Hz frame of board-normal linear acceleration `a_g` (in g), then 1.5 s.
+LiftRun lift_run(Sim &s, float a_g, Input base, int jolt_frames = 1, bool hold_on_pad = true) {
+    LiftRun r;
+    const Vec3 pad{0.0f, 0.0f, -0.020f + 0.0045f};
+    for (int i = 0; i < 60; ++i) {   // settle the filter, ball held on the pad
+        s.step(base, 1.0f / 60);
+        if (hold_on_pad) s.set_ball_state(pad, {0, 0, 0});
+    }
+    if (hold_on_pad) { s.step(base, 1.0f / 480); s.set_ball_state(pad, {0, 0, 0}); s.step(base, 1.0f / 480); }
+    drain(s);
+    for (int i = 0; i < 90; ++i) {
+        Input in = base;
+        if (i < jolt_frames) in.linear_accel.z = -a_g * kG;
+        s.step(in, 1.0f / 60);
+        r.max_top = std::fmax(r.max_top, s.ball_center().z + 0.0045f);
+        for (auto &e : drain(s)) {
+            if (e.type == EventType::LiftLaunch) { ++r.launches; r.launch_speed = e.impulse; CHECK(e.id == 0, "LiftLaunch id %d", e.id); }
+            if (e.type == EventType::Land) { if (r.launches && !r.lands) { r.launch_before_land = true; r.land_pos = e.pos; } ++r.lands; }
+            if (e.type == EventType::FloorHit) ++r.floor_hits;
+        }
+    }
+    return r;
+}
+
+void test_lift_launch_lands_at_target() {
+    Level L = load_or_die(kLiftLevel);
+    CHECK(L.lifts().size() == 1, "lifts parsed");
+    if (L.lifts().empty()) return;
+    const Lift &lf = L.lifts()[0];
+    CHECK(lf.to_solid == 0 && std::fabs(lf.to_z - (-0.0005f)) < 1e-7f, "landing resolved to deck0 top (%d, %.5f)", lf.to_solid, lf.to_z);
+    Sim s(L);
+    s.recalibrate(flat().gravity);
+    LiftRun r = lift_run(s, 1.0f, flat());
+    float dx = r.land_pos.x - 0.040f, dy = r.land_pos.y - 0.0f;
+    float miss = std::sqrt(dx * dx + dy * dy);
+    std::printf("    lift: launch %.3f m/s, landed at (%.4f, %.4f, %.4f), miss %.2f mm, ball top peak %.4f (lid 0.025), lands %d\n",
+                r.launch_speed, r.land_pos.x, r.land_pos.y, r.land_pos.z, miss * 1000, r.max_top, r.lands);
+    CHECK(r.launches == 1, "expected one LiftLaunch, got %d", r.launches);
+    CHECK(r.launch_before_land, "LiftLaunch then Land");
+    CHECK(miss < 0.002f, "landed %.2f mm from `to`", miss * 1000);
+    CHECK(std::fabs(r.land_pos.z - (-0.0005f)) < 1e-4f, "landed on the deck top (z %.5f)", r.land_pos.z);
+    CHECK(r.max_top <= 0.025f - 0.0045f - 0.001f + 1e-4f, "apex: ball top %.4f must stay <= lid - r - 1 mm", r.max_top);
+    CHECK(s.ball_center().z > 0.0035f, "ball ends on the upper deck (z %.4f)", s.ball_center().z);
+    CHECK(!s.lift_in_flight(), "flight state cleared after landing");
+    // the launch is set directly: not limited by the 3 g pseudo-force clamp
+    CHECK(r.launch_speed > 0.7f, "launch speed %.3f", r.launch_speed);
+}
+
+void test_lift_threshold() {
+    Sim s(load_or_die(kLiftLevel));
+    s.recalibrate(flat().gravity);
+    LiftRun under = lift_run(s, 0.79f, flat());
+    CHECK(under.launches == 0, "0.79 g fired the pad (threshold 0.8 g)");
+    CHECK(s.ball_center().z < -0.015f, "ball stays on the floor (z %.4f)", s.ball_center().z);
+    Sim t(load_or_die(kLiftLevel));
+    t.recalibrate(flat().gravity);
+    LiftRun over = lift_run(t, 0.81f, flat());
+    CHECK(over.launches == 1, "0.81 g should fire the pad");
+    // the other sign (a thump toward the viewer) fires it too
+    Sim u(load_or_die(kLiftLevel));
+    u.recalibrate(flat().gravity);
+    LiftRun neg = lift_run(u, -1.0f, flat());
+    CHECK(neg.launches == 1, "a +z jolt of 1 g should also fire the pad");
+}
+
+void test_lift_off_pad_unchanged() {
+    // Identical trajectories with and without the `lifts` key when the ball is not on the pad:
+    // on the floor 6 mm off the pad, and on the upper deck, under tilt and a 2 g jolt.
+    std::string with = kLiftLevel, without = without_lifts(kLiftLevel);
+    for (int scen = 0; scen < 2; ++scen) {
+        std::string a = with, b = without;
+        if (scen == 1)
+            for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[-0.050, 0.0, -0.0005]");
+        else
+            for (std::string *j : {&a, &b}) j->replace(j->find("[0.0, 0.0, -0.020]"), 18, "[0.0, 0.006, -0.020]");
+        Sim sa(load_or_die(a.c_str())), sb(load_or_die(b.c_str()));
+        sa.recalibrate(flat().gravity);
+        sb.recalibrate(flat().gravity);
+        bool same = true;
+        int ev_a = 0, ev_b = 0;
+        for (int i = 0; i < 180; ++i) {
+            Input in{{0.4f, 0.2f, -9.80f}, {0, 0, 0}};
+            if (i >= 30 && i < 33) in.linear_accel.z = -2.0f * kG;
+            sa.step(in, 1.0f / 60);
+            sb.step(in, 1.0f / 60);
+            Vec3 ca = sa.ball_center(), cb = sb.ball_center(), va = sa.ball_velocity(), vb = sb.ball_velocity();
+            same = same && ca.x == cb.x && ca.y == cb.y && ca.z == cb.z && va.x == vb.x && va.y == vb.y && va.z == vb.z;
+            ev_a += int(drain(sa).size());
+            ev_b += int(drain(sb).size());
+        }
+        CHECK(same && ev_a == ev_b, "scenario %d: trajectory differs with lifts present (events %d vs %d)", scen, ev_a, ev_b);
+    }
+}
+
+void test_lift_rearm() {
+    Sim s(load_or_die(kLiftLevel));
+    s.recalibrate(flat().gravity);
+    // a jolt held for 6 frames (100 ms) fires once
+    LiftRun r = lift_run(s, 1.5f, flat(), 6);
+    CHECK(r.launches == 1, "a long jolt fired %d times", r.launches);
+    CHECK(s.ball_center().z > 0.0035f, "landed on the deck");
+    // back onto the pad: it has left, so the pad is armed again
+    LiftRun again = lift_run(s, 1.0f, flat());
+    CHECK(again.launches == 1, "re-armed pad should fire again (%d)", again.launches);
+    // immediately after the launch step the pad is disarmed
+    Sim t(load_or_die(kLiftLevel));
+    t.recalibrate(flat().gravity);
+    for (int i = 0; i < 30; ++i) t.step(flat(), 1.0f / 60);
+    CHECK(t.lift_armed(0), "armed while resting");
+    Input j = flat();
+    j.linear_accel.z = -kG;
+    t.step(j, 1.0f / 480);
+    CHECK(!t.lift_armed(0) && t.lift_in_flight(), "disarmed and in flight right after the launch");
+}
+
+void test_lift_tilted_board() {
+    struct Tilt { float gx, gy; const char *name; };
+    const float s10 = float(kG * std::sin(10 * kPi / 180)), c10 = float(kG * std::cos(10 * kPi / 180));
+    for (Tilt t : {Tilt{-s10, 0, "-x (toward the hole)"}, Tilt{s10, 0, "+x"}, Tilt{0, s10, "+y"}, Tilt{0, -s10, "-y"}}) {
+        Sim s(load_or_die(kLiftLevel));
+        s.recalibrate(flat().gravity);
+        Input base{{t.gx, t.gy, -c10}, {0, 0, 0}};
+        LiftRun r = lift_run(s, 1.0f, base);
+        bool on_deck = r.lands >= 1 && std::fabs(r.land_pos.z - (-0.0005f)) < 1e-4f &&
+                       !(r.land_pos.x > -0.010f && r.land_pos.x < 0.020f && std::fabs(r.land_pos.y) < 0.015f);
+        std::printf("    lift tilted 10 deg %s: landed at (%.4f, %.4f, %.4f)\n", t.name, r.land_pos.x, r.land_pos.y, r.land_pos.z);
+        CHECK(r.launches == 1 && on_deck, "tilted %s: did not land on the deck", t.name);
+    }
+}
+
+void test_lift_malformed() {
+    std::string good = kLiftLevel;
+    auto lifts = [&](const std::string &arr) { return without_lifts(kLiftLevel).substr(0, without_lifts(kLiftLevel).size() - 2) + ",\n  \"lifts\": " + arr + " }"; };
+    struct Case { const char *what; std::string json; const char *expect; };
+    std::vector<Case> cases = {
+        {"not an array", lifts("{}"), "lifts"},
+        {"missing to", lifts(R"([{ "id": "a", "pos": [0, 0], "radius": 0.003 }])"), "missing \"to\""},
+        {"zero radius", lifts(R"([{ "id": "a", "pos": [0, 0], "radius": 0, "to": [0.04, 0] }])"), "radius"},
+        {"short pos", lifts(R"([{ "id": "a", "pos": [0], "radius": 0.003, "to": [0.04, 0] }])"), "pos"},
+        {"duplicate id", lifts(R"([{ "id": "a", "pos": [0, 0], "radius": 0.003, "to": [0.04, 0] }, { "id": "a", "pos": [0, 0], "radius": 0.003, "to": [0.04, 0] }])"), "duplicate"},
+        {"to over a hole", lifts(R"([{ "id": "a", "pos": [0, 0], "radius": 0.003, "to": [0.005, 0] }])"), "not on top of any solid"},
+        {"to near the hole edge", lifts(R"([{ "id": "a", "pos": [0, 0], "radius": 0.003, "to": [0.025, 0] }])"), "from any hole or edge"},
+        {"pad under solid deck", lifts(R"([{ "id": "under", "pos": [-0.050, 0], "radius": 0.003, "to": [0.04, 0] }])"), "\"under\""},
+        {"pad too big for the hole", lifts(R"([{ "id": "big", "pos": [0, 0], "radius": 0.012, "to": [0.04, 0] }])"), "edge passes within"},
+        {"pad outside frame", lifts(R"([{ "id": "a", "pos": [0.074, 0], "radius": 0.003, "to": [0.04, 0] }])"), "outside the frame"},
+        {"lid too low", [&] { std::string j = lifts(R"([{ "id": "low", "pos": [0, 0], "radius": 0.003, "to": [0.04, 0] }])");
+                              j.replace(j.find("\"lid_z\": 0.025"), 14, "\"lid_z\": 0.012"); return j; }(), "lid is too low"},
+    };
+    for (const Case &c : cases) {
+        Level L;
+        std::string err;
+        bool ok = load_level(c.json.data(), c.json.size(), L, err);
+        CHECK(!ok, "%s: should fail", c.what);
+        CHECK(err.find(c.expect) != std::string::npos, "%s: error '%s' lacks '%s'", c.what, err.c_str(), c.expect);
+    }
+    // a valid lift round-trips through save_level
+    Level a = load_or_die(kLiftLevel);
+    std::string js = save_level(a);
+    Level b;
+    std::string err;
+    CHECK(load_level(js.data(), js.size(), b, err) && b.lifts().size() == 1 && b.lifts()[0].to.x == a.lifts()[0].to.x &&
+          save_level(b) == js, "lift round-trip: %s", err.c_str());
+    // a level without lifts saves with no lifts key (unchanged output)
+    CHECK(save_level(load_or_die(kLevel)).find("lifts") == std::string::npos, "no lifts key when there are none");
+    std::printf("    e.g. %s\n", [&] { std::string e; Level l; std::string j = cases[8].json; load_level(j.data(), j.size(), l, e); return e; }().c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -765,6 +950,12 @@ int main() {
         {"jolt: 2 g x 40 ms hop, analytic peak, Land, bounces, lid", test_jolt_hop},
         {"jolt: no input never lifts", test_no_input_never_lifts},
         {"jolt: sideways snap skids then rolls", test_sideways_jolt_skids_then_rolls},
+        {"lift: launch from the pad lands at `to` (LiftLaunch, Land)", test_lift_launch_lands_at_target},
+        {"lift: trigger threshold", test_lift_threshold},
+        {"lift: off-pad behaviour identical with and without lifts", test_lift_off_pad_unchanged},
+        {"lift: re-arm", test_lift_rearm},
+        {"lift: tilted board still lands on the deck", test_lift_tilted_board},
+        {"lift: malformed lifts rejected, round-trip", test_lift_malformed},
     };
     for (const T &t : tests) {
         int before = g_failures;

@@ -66,8 +66,9 @@ struct FrameUboStd140
 	float exit_marks[4]; // x lit mask, y count, z exit radius (level units), w ball radius (level units)
 	float glint[4];      // travelling glint: xyz scene, w strength
 	float ripple[4];     // lid ripple: xyz scene, w age s (< 0 none)
+	float xray[4];       // x amount 0..1, y level z above which wood fades (level units), z lower-floor light lift
 };
-static_assert(sizeof(FrameUboStd140) == 16 * 80 + 64 + 48 + 144 + 48 + 128 + 96, "FrameUbo std140 layout");
+static_assert(sizeof(FrameUboStd140) == 16 * 80 + 64 + 48 + 144 + 48 + 128 + 96 + 16, "FrameUbo std140 layout");
 
 // Glass lid reflection gain (1 = physical Fresnel of glass, n = 1.5).
 constexpr float kLidGain = 1.0f;
@@ -1184,9 +1185,10 @@ Renderer::create_pipelines()
 	{
 		int32_t lite, wood, crystal;
 		float wood_spec;
-	} spec_vals = {(int32_t)cfg_.lite, (int32_t)cfg_.wood, (int32_t)cfg_.crystal, cfg_.wood_spec};
-	const VkSpecializationMapEntry lite_e[4] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}};
-	VkSpecializationInfo lite_si = {4, lite_e, sizeof(spec_vals), &spec_vals};
+		int32_t xray;
+	} spec_vals = {(int32_t)cfg_.lite, (int32_t)cfg_.wood, (int32_t)cfg_.crystal, cfg_.wood_spec, 0};
+	const VkSpecializationMapEntry lite_e[5] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4}, {4, 16, 4}};
+	VkSpecializationInfo lite_si = {5, lite_e, sizeof(spec_vals), &spec_vals};
 	st[0].module = sv;
 	st[1].module = sf;
 	st[1].pSpecializationInfo = &lite_si;
@@ -1201,6 +1203,31 @@ Renderer::create_pipelines()
 	gp.pDepthStencilState = &ds_test;
 	gp.pColorBlendState = &cb_over;
 	VkResult r2 = vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &lid_pipe_);
+
+	// X-ray variants (specialisation constant 4, so the default pipeline keeps no
+	// discard and its early-Z): 1 = opaque wood with the upper part cut away,
+	// 3 = the upper part's depth pre-pass (no colour), 2 = its colour, blended over
+	// and depth-tested against the pre-pass (only the nearest translucent surface).
+	VkResult rx = VK_SUCCESS;
+	{
+		VkPipelineColorBlendAttachmentState cba_none = cba;
+		cba_none.colorWriteMask = 0;
+		VkPipelineColorBlendStateCreateInfo cb_none = cb;
+		cb_none.pAttachments = &cba_none;
+		spec_vals.xray = 1;
+		gp.pDepthStencilState = &ds;
+		gp.pColorBlendState = &cb;
+		rx = vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &xray_cut_pipe_);
+		spec_vals.xray = 3;
+		gp.pColorBlendState = &cb_none;
+		if (rx == VK_SUCCESS) rx = vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &xray_depth_pipe_);
+		spec_vals.xray = 2;
+		gp.pDepthStencilState = &ds_test;
+		gp.pColorBlendState = &cb_over;
+		if (rx == VK_SUCCESS) rx = vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &xray_color_pipe_);
+		spec_vals.xray = 0;
+		if (rx != VK_SUCCESS) LOGE("renderer: x-ray pipelines failed (%d); see-through deck disabled", (int)rx);
+	}
 
 	// Ball cubemap proxy, its own pass (1x, 64 px).
 	st[1].module = cf;
@@ -1463,7 +1490,8 @@ Renderer::draw_bezel(VkCommandBuffer cmd, const FrameInputs &in, uint32_t view, 
 	if (bezel_.index_count == 0) return;
 	PushBlock pb = {};
 	std::memcpy(pb.model, in.glass_to_scene.m, sizeof(pb.model));
-	pb.albedo[0] = pb.albedo[1] = pb.albedo[2] = 1;
+	pb.albedo[0] = cfg_.rustic_brass; // rustic strength (flag 32)
+	pb.albedo[1] = pb.albedo[2] = 1;
 	pb.albedo[3] = 0; // no relief
 	pb.mat[0] = rough;
 	pb.mat[1] = 1.0f;
@@ -1471,7 +1499,7 @@ Renderer::draw_bezel(VkCommandBuffer cmd, const FrameInputs &in, uint32_t view, 
 	pb.mat[3] = in.level_scale > 0 ? in.z_offset / in.level_scale : 0.0f;
 	pb.misc[0] = (int32_t)view;
 	pb.misc[1] = 0;
-	pb.misc[2] = 2;
+	pb.misc[2] = 2 | (cfg_.rustic_brass > 0 ? 32 : 0);
 	vkCmdPushConstants(cmd, scene_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pb),
 	                   &pb);
 	vkCmdDrawIndexed(cmd, bezel_.index_count, 1, bezel_.first_index, 0, 0);
@@ -1784,6 +1812,11 @@ Renderer::render(uint32_t image_index, const FrameInputs &in)
 		u.ripple[2] = rp.z;
 		u.ripple[3] = in.ripple_age;
 	}
+	const bool xray_on = in.xray > 0.002f && xray_color_pipe_ != VK_NULL_HANDLE;
+	u.xray[0] = xray_on ? in.xray : 0.0f;
+	u.xray[1] = in.deck_bottom_z - 0.0002f; // the deck's underside fades too; lower walls end far below
+	u.xray[2] = 0.3f;                        // lower-floor baked light x (1 + this x amount)
+	u.xray[3] = 0;
 	const uint32_t dyn_off = (uint32_t)(slot * ubo_stride_);
 
 	// ---- the ball's dynamic cubemap (before the main pass, shared by all eyes)
@@ -1865,14 +1898,38 @@ Renderer::render(uint32_t image_index, const FrameInputs &in)
 		vkCmdSetViewport(cmd, 0, 1, &vpt);
 		vkCmdSetScissor(cmd, 0, 1, &sc);
 	};
+	// Rustic strength per material in albedo.x of kind 0 (unused there otherwise).
+	auto level_tint = [&](int m, float out[3]) {
+		out[0] = m == 1 ? cfg_.rustic_oak : (m == 0 ? cfg_.rustic_walnut : 0.0f);
+		out[1] = out[2] = 1.0f;
+	};
+	// pipe: the pipeline to restore after the wood (x-ray cut variant while x-ray is on).
 	auto draw_levels = [&](uint32_t v) {
 		for (int m = 0; m < 4; ++m) {
 			if (level_[m].index_count == 0) continue;
+			const bool wood = m <= 1;
+			if (xray_on) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wood ? xray_cut_pipe_ : scene_pipe_);
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene_layout_, 1, 1, &mat_set_[m], 0,
 			                        nullptr);
-			// flag 8: brushed brass (anisotropic along U); flag 16: wood (key specular x wood_spec).
-			draw(level_[m], L2S, 0, lm_flag | (m == 2 ? 8 : 0) | (m <= 1 ? 16 : 0), v, white, 0.5f, 0.0f, 0.0f, relief_uv(m),
-			     material_finish_weight(m));
+			float tint[3];
+			level_tint(m, tint);
+			// flag 8: brushed brass (anisotropic along U); flag 16: wood (key specular x wood_spec);
+			// flag 32: rustic wood (strength in albedo.x).
+			draw(level_[m], L2S, 0, lm_flag | (m == 2 ? 8 : 0) | (wood ? 16 : 0) | (tint[0] > 0 ? 32 : 0), v, tint, 0.5f,
+			     0.0f, 0.0f, relief_uv(m), material_finish_weight(m));
+		}
+		if (xray_on) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene_pipe_);
+	};
+	// The faded upper wood: depth pre-pass, then colour blended over (per view).
+	auto draw_xray = [&](uint32_t v, bool color) {
+		for (int m = 0; m <= 1; ++m) {
+			if (level_[m].index_count == 0) continue;
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene_layout_, 1, 1, &mat_set_[m], 0,
+			                        nullptr);
+			float tint[3];
+			level_tint(m, tint);
+			draw(level_[m], L2S, 0, lm_flag | 16 | (tint[0] > 0 ? 32 : 0), v, tint, 0.5f, 0.0f, 0.0f,
+			     color ? relief_uv(m) : 0.0f, material_finish_weight(m));
 		}
 	};
 	const MeshRange &gem_mesh = (cfg_.crystal & kCrystalBrilliant) ? gem_brilliant_ : gem_;
@@ -1918,10 +1975,65 @@ Renderer::render(uint32_t image_index, const FrameInputs &in)
 			V3 p = xform(L2S, in.ripple_pos);
 			draw(disc_, model_trs(p, in.level_rot, 0.008f * s), 5, 0, v, white, 0.0f, 0.0f, in.ripple_age / 0.15f);
 		}
+		// Lift pads: lime glow ring (kind 8, flat on the floor), landing marker +
+		// arc dots when the ball is on the pad, launch burst, flight streak, landing ring.
+		if (in.lifts != nullptr) {
+			const float lime[3] = {0.55f, 1.0f, 0.38f};
+			const LiftFx &lf = *in.lifts;
+			auto ring = [&](V3 p_level, float rad, float r0, float w, float strength, float dotw) {
+				if (strength <= 0.003f) return;
+				V3 p = xform(L2S, p_level);
+				PushBlock pb = {};
+				const M4 m = model_trs(p, in.level_rot, rad * s);
+				std::memcpy(pb.model, m.m, sizeof(pb.model));
+				pb.albedo[0] = lime[0];
+				pb.albedo[1] = lime[1];
+				pb.albedo[2] = lime[2];
+				pb.mat[0] = r0;
+				pb.mat[1] = w;
+				pb.mat[2] = strength;
+				pb.mat[3] = dotw;
+				pb.misc[0] = (int32_t)v;
+				pb.misc[1] = 8;
+				vkCmdPushConstants(cmd, scene_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+				                   sizeof(pb), &pb);
+				vkCmdDrawIndexed(cmd, disc_.index_count, 1, disc_.first_index, 0, 0);
+			};
+			for (const LiftDraw &d : lf.pads) {
+				V3 pf = d.pad;
+				pf.z += 0.0002f;
+				// ring just outside the plate, a faint centre dot over the active spot
+				ring(pf, d.plate_r * 1.7f, 0.62f, 0.12f, 0.9f * d.glow, 0.5f * d.glow);
+				if (d.marker > 0.003f) {
+					V3 t = d.to;
+					t.z += 0.0002f;
+					ring(t, in.ball_radius * 2.2f, 0.55f, 0.14f, 0.8f * d.marker, 0.35f);
+					for (int k = 1; k < kLiftArcPoints - 1; ++k) {
+						draw(disc_, billboard(xform(L2S, d.arc[k]), v, 0.0013f * s), 6, 0, v, lime, 0.0f, 0.0f,
+						     0.30f * d.marker);
+					}
+				}
+			}
+			if (lf.burst_age >= 0 && lf.burst_age < 0.35f) {
+				const float u = lf.burst_age / 0.35f;
+				ring(lf.burst_pos, in.ball_radius * (1.5f + 4.0f * u), 0.6f, 0.15f, 1.4f * (1.0f - u), 0.0f);
+				draw(disc_, billboard(xform(L2S, lf.burst_pos), v, in.ball_radius * s * (2.0f + 2.0f * u)), 6, 0, v,
+				     lime, 0.0f, 0.0f, 0.9f * (1.0f - u));
+			}
+			if (lf.land_age >= 0 && lf.land_age < 0.3f) {
+				const float u = lf.land_age / 0.3f;
+				ring(lf.land_pos, in.ball_radius * (1.2f + 2.5f * u), 0.6f, 0.12f, 1.0f * (1.0f - u), 0.0f);
+			}
+			for (int k = 0; k < lf.trail_n; ++k) {
+				draw(disc_, billboard(xform(L2S, lf.trail[k]), v, in.ball_radius * s * (1.1f - 0.08f * k)), 6, 0, v,
+				     lime, 0.0f, 0.0f, 0.22f * (1.0f - k / 8.0f));
+			}
+		}
 	};
 	auto draw_frame_and_props = [&](uint32_t v) {
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene_layout_, 1, 1, &mat_set_[2], 0, nullptr);
-		draw(frame_ext_, L2S, 0, 0, v, white, 0.3f, 1.0f, 0.0f);
+		const float brass_tint[3] = {cfg_.rustic_brass, 1, 1};
+		draw(frame_ext_, L2S, 0, cfg_.rustic_brass > 0 ? 32 : 0, v, brass_tint, 0.3f, 1.0f, 0.0f);
 		draw_bezel(cmd, in, v, 0.3f);
 		draw(sphere_, ball_model, 1, 0, v, white, 0.06f, 1.0f, 0.0f);
 		if (in.gems != nullptr) {
@@ -1929,6 +2041,22 @@ Renderer::render(uint32_t image_index, const FrameInputs &in)
 				if (!g.visible) continue;
 				draw(gem_mesh, model_trs(xform(L2S, g.pos), gem_rot, g.radius * s), 4, 0, v, crystal_tint, 0.05f, 0.0f,
 				     0.0f);
+			}
+		}
+		// Lift pads: an inlay on the lower floor (opaque): ebony ring, polished
+		// brass plate, a dark groove marking the active radius, brass centre.
+		if (in.lifts != nullptr) {
+			const float ebony[3] = {0.055f, 0.045f, 0.035f}, brass[3] = {0.96f, 0.80f, 0.47f};
+			for (const LiftDraw &d : in.lifts->pads) {
+				auto layer = [&](float rad, float dz, const float *col, float rough, float metal) {
+					V3 p = d.pad;
+					p.z += dz;
+					draw(disc_, model_trs(xform(L2S, p), in.level_rot, rad * s), 2, 0, v, col, rough, metal, 0.0f);
+				};
+				layer(d.plate_r, 0.00004f, ebony, 0.55f, 0.0f);
+				layer(d.plate_r - 0.0011f, 0.00008f, brass, 0.14f, 1.0f);
+				layer(d.active_r + 0.0005f, 0.00012f, ebony, 0.55f, 0.0f);
+				layer(d.active_r, 0.00016f, brass, 0.10f, 1.0f);
 			}
 		}
 		if (in.has_exit && in.exit_radius > 0 && !(cfg_.exit & kExitSocket)) {
@@ -1959,6 +2087,21 @@ Renderer::render(uint32_t image_index, const FrameInputs &in)
 		for (uint32_t v = 0; v < nviews; ++v) {
 			set_view(v);
 			draw_effects(v);
+		}
+		if (xray_on) {
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, xray_depth_pipe_);
+			for (uint32_t v = 0; v < nviews; ++v) {
+				set_view(v);
+				draw_xray(v, false);
+			}
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, xray_color_pipe_);
+			for (uint32_t v = 0; v < nviews; ++v) {
+				set_view(v);
+				draw_xray(v, true);
+			}
+			vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lid_pipe_);
+			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scene_layout_, 1, 1, &mat_set_[2], 0,
+			                        nullptr);
 		}
 		if (cfg_.lid && lid_.index_count > 0) {
 			for (uint32_t v = 0; v < nviews; ++v) {
@@ -2053,7 +2196,7 @@ Renderer::destroy()
 		if (s.view) vkDestroyImageView(dev_, s.view, nullptr);
 	}
 	swap_.clear();
-	VkPipeline pipes[4] = {scene_pipe_, lid_pipe_, cube_pipe_, tone_pipe_};
+	VkPipeline pipes[7] = {scene_pipe_, lid_pipe_, cube_pipe_, tone_pipe_, xray_cut_pipe_, xray_depth_pipe_, xray_color_pipe_};
 	for (VkPipeline p : pipes)
 		if (p) vkDestroyPipeline(dev_, p, nullptr);
 	if (scene_layout_) vkDestroyPipelineLayout(dev_, scene_layout_, nullptr);

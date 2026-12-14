@@ -27,13 +27,16 @@ layout(set = 0, binding = 0, std140) uniform Frame {
 	vec4 exitMarks;    // x lit mask, y mark count (0 = no socket), z exit radius, w ball radius (level units)
 	vec4 glint;        // travelling glint xyz (scene), w strength
 	vec4 ripple;       // lid ripple xyz (scene), w age s (< 0 none)
+	vec4 xray;         // x amount 0..1, y level z above which wood fades, z lower-floor light lift
 } frame;
 
 // Kinds: 0 level (textured), 1 ball, 2 emissive prop, 3 glass lid, 4 crystal gem,
-// 5 lid-hit ripple, 6 soft additive glow sprite (halo, glint), 7 exit socket (ray-cast).
+// 5 lid-hit ripple, 6 soft additive glow sprite (halo, glint), 7 exit socket (ray-cast),
+// 8 soft additive ring (mat.x ring radius, mat.y width, mat.z strength, mat.w centre-dot weight; unit disc).
 // Kind 4 flag 4: the pickup burst (blended, alpha = mat.z).
 // Kind 0 flag 8: brushed brass (anisotropic key specular along U).
 // Kind 0 flag 16: wood base layer (key specular x the wood_spec constant).
+// Kind 0 flag 32: rustic wood, strength in albedo.x.
 // Flags: bit 0 = sample the lightmap (beauty mesh, uv1); bit 1 = stretch z by
 // mat.w (the glass-anchored bezel skirt, scene.vert).
 layout(push_constant) uniform Push {

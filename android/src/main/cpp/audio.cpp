@@ -149,6 +149,23 @@ trigger(const ImpactMsg &msg)
 		start_voice(f, t, a, 4, 0.30f, msg.pan, 0, 0, 1000, 0);
 		break;
 	}
+	case AudioImpact::Lift: {
+		// spring thunk: low body + a slightly detuned brass "boing" that rings
+		const float f[4] = {120, 260, 523, 1046}, t[4] = {0.10f, 0.12f, 0.35f, 0.20f}, a[4] = {1.0f, 0.6f, 0.35f, 0.15f};
+		start_voice(f, t, a, 4, 0.85f, msg.pan, 0.7f, 0.012f, 900, 0);
+		// rising whoosh: short noise grains with a climbing cutoff
+		for (int i = 0; i < 7; ++i) {
+			const float u = i / 6.0f;
+			start_voice(nullptr, nullptr, nullptr, 0, 1.0f, msg.pan, 0.22f * (1.0f - 0.5f * u), 0.035f,
+			            700.0f + 5200.0f * u * u, 0.03f + 0.035f * i);
+		}
+		break;
+	}
+	case AudioImpact::LiftLand: {
+		const float f[3] = {760, 1530, 2290}, t[3] = {0.06f, 0.04f, 0.025f}, a[3] = {0.8f, 0.35f, 0.15f};
+		start_voice(f, t, a, 3, 0.5f, msg.pan, 0.25f, 0.003f, 3000, 0);
+		break;
+	}
 	case AudioImpact::Win: {
 		const float notes[4] = {523.25f, 659.25f, 783.99f, 1046.5f};
 		for (int i = 0; i < 4; ++i) {

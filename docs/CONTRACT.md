@@ -60,6 +60,33 @@ Nobody runs `git add`, `git commit` or `git push`. The supervising session commi
 - `ball.start` is the position of the ball's lowest point (its contact point).
 - All arrays are `[x, y, z]` or `[x, y]` in metres.
 
+### Lift pads (added 2026-12-13, optional key `lifts`)
+```jsonc
+"lifts": [
+  { "id": "lift0", "pos": [0.020, 0.010], "radius": 0.007, "to": [0.046, 0.010] }
+]
+```
+- A lift pad is a disc on the lower floor (`floor_z`) at `pos`, directly under a hole in the upper deck.
+  `to` is a point on top of a deck solid where the ball must land.
+- Trigger: the ball rests on the floor with its centre inside the pad, and the board-normal part of
+  `Input::linear_accel` (a jolt or a thump) exceeds a tuning threshold (default 0.8 g). An ordinary jolt off
+  the pad behaves as before.
+- Effect: the core replaces the ball's velocity with a ballistic launch computed for nominal gravity
+  (9.81 m/s² along -z) so that the ball rises through the hole, peaks below `lid_z` minus the ball diameter
+  and a 1 mm margin, and comes down on the deck at `to`. Tilt during flight may move the landing point a
+  little; that is accepted. The ordinary jolt pseudo-force is ignored for the whole flight, until the ball lands, so the two do not add.
+  "Peaks below `lid_z` minus the ball diameter" is about the ball's centre (top 5.5 mm under the lid).
+  The path drifts toward `to` while it rises through the deck, and the ball may start anywhere on the pad, so
+  the hole must clear the whole pad swept along that drift plus ball radius + 1 mm; `load_level` is the
+  authority (it tests the arc from the pad centre and 8 edge points).
+- A pad re-arms once the ball has left it.
+- Event: `EventType::LiftLaunch`, `id` = index into the level's lifts, `pos` = pad centre, `impulse` =
+  launch speed. `Level` exposes the lifts so the app can draw them.
+- `tools/check_level.py` must verify, for every pad: it lies on the floor inside the interior and clear of
+  walls; a hole lies above it with at least ball radius + 1 mm clearance around the vertical path; `to` is on
+  a deck top at least ball radius + 2 mm from any hole or edge; the arc clears the hole rim and stays under
+  the lid.
+
 ## `core/` public API (header `core/include/marble/marble.h`)
 ```cpp
 namespace marble {

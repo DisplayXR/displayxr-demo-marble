@@ -116,6 +116,9 @@ class MainActivity : NativeActivity() {
     @Suppress("unused") // called from native
     fun getFloatOption(name: String, def: Float): Float = intent?.getFloatExtra(name, def) ?: def
 
+    @Suppress("unused") // called from native
+    fun getStringOption(name: String, def: String): String = intent?.getStringExtra(name) ?: def
+
     /** strength in (0, 1]. Called from native; returns immediately. */
     @Suppress("unused")
     // type: 0 wall, 1 floor, 2 lid, 3 land, 4 event (gem/exit), 5 arrival thunk.

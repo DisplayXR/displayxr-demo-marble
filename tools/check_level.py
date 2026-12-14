@@ -18,6 +18,15 @@ What it checks
     chain of connected regions; the level is solvable when one chain collects every
     gem and ends at the exit. Gems that are only reachable after a drop that
     skips others are reported.
+  * lift pads (optional `lifts`, CONTRACT "Lift pads"): each pad lies on the floor inside
+    the interior and clear of walls; a hole lies above it with ball radius + 1 mm clearance
+    around the vertical path; `to` is on a deck top at least ball radius + 2 mm from any
+    hole, edge or wall; the ballistic arc (from the pad centre and from 8 points on the pad
+    rim) keeps 1 mm from every solid and hole rim and stays under the lid; the ball's
+    centre peaks at lid_z - 2r - 1 mm. These mirror core/'s load_level (docs/core.md),
+    which is the final authority.
+    Lifts are not used to decide solvability (a level must be solvable without them); they
+    are added to the region graph to report which regions can get back to the start.
   * corridor width: the widest ball that can still solve the level (binary search
     on the clearance radius). Warns when the required route is narrower than
     --min-corridor ball diameters (default 1.6).
@@ -135,6 +144,20 @@ def check_schema(L, R):
                 R.err("duplicate gem id '%s'" % g["id"])
             else:
                 gids.add(g["id"])
+    if "lifts" in L:
+        if not isinstance(L["lifts"], list):
+            R.err("lifts must be a list")
+        else:
+            lids = set()
+            for i, lf in enumerate(L["lifts"]):
+                if not (isinstance(lf, dict) and isinstance(lf.get("id"), str) and lf["id"]
+                        and is_vec(lf.get("pos"), 2) and is_vec(lf.get("to"), 2)
+                        and is_num(lf.get("radius")) and lf["radius"] > 0):
+                    R.err("lift[%d] needs id, pos [x,y], radius > 0, to [x,y]" % i)
+                elif lf["id"] in lids:
+                    R.err("duplicate lift id '%s'" % lf["id"])
+                else:
+                    lids.add(lf["id"])
     e = L["exit"]
     if not (isinstance(e, dict) and is_vec(e.get("pos"), 3) and is_num(e.get("radius")) and e["radius"] > 0):
         R.err("exit needs pos [x,y,z] and radius > 0")
@@ -203,6 +226,218 @@ def check_geometry(L, R):
     if abs(x) > W / 2 or abs(y) > H / 2 or z < fz - EPS or z > lz:
         R.err("exit is outside the box")
 
+
+
+# ---------------------------------------------------------------- lift pads
+LIFT_HOLE_CLEAR = 0.001     # contract: ball radius + 1 mm around the vertical path
+LIFT_TO_CLEAR = 0.002       # contract: `to` at least ball radius + 2 mm from holes / edges
+LIFT_ARC_MARGIN = 0.001     # core Tuning.lift_clearance: the arc keeps 1 mm from rims and walls
+LIFT_LID_MARGIN = 0.001     # core Tuning.lift_lid_margin: apex of the CENTRE <= lid_z - 2r - 1 mm
+LIFT_RUNOUT_WARN = 0.010    # warn when the ball lands this close to something ahead
+G_NOM = 9.81
+
+
+def rect_dist(x, y, mn, mx):
+    dx = max(mn[0] - x, 0.0, x - mx[0])
+    dy = max(mn[1] - y, 0.0, y - mx[1])
+    return math.hypot(dx, dy)
+
+
+def disc_in_hole(h, x, y, rad):
+    if h["shape"] == "circle":
+        return math.hypot(x - h["center"][0], y - h["center"][1]) + rad <= h["radius"] + 1e-9
+    return (x - rad >= h["min"][0] - 1e-9 and x + rad <= h["max"][0] + 1e-9
+            and y - rad >= h["min"][1] - 1e-9 and y + rad <= h["max"][1] + 1e-9)
+
+
+def disc_hits_hole(h, x, y, rad):
+    if h["shape"] == "circle":
+        return math.hypot(x - h["center"][0], y - h["center"][1]) < h["radius"] + rad
+    return rect_dist(x, y, h["min"], h["max"]) < rad
+
+
+def disc_hits_footprint(s, holes, x, y, rad):
+    """Does the disc touch the solid's footprint (its rect minus its holes)?"""
+    if rad <= 0 or rect_dist(x, y, s["min"], s["max"]) >= rad:
+        return False
+    if any(disc_in_hole(h, x, y, rad) for h in holes):
+        return False
+    # general case: sample the disc
+    n_r = max(2, int(rad / 0.0003))
+    for a in range(n_r + 1):
+        rr = rad * a / n_r
+        n_t = max(1, int(2 * math.pi * rr / 0.0003))
+        for b in range(n_t):
+            t = 2 * math.pi * b / n_t
+            px, py = x + rr * math.cos(t), y + rr * math.sin(t)
+            if s["min"][0] <= px <= s["max"][0] and s["min"][1] <= py <= s["max"][1] \
+                    and not any(hole_contains(h, px, py) for h in holes):
+                return True
+    return False
+
+
+def deck_top_at(L, x, y):
+    """Highest deck/floor solid top under (x, y) that is not holed there, or None."""
+    best = None
+    for s in L["solids"]:
+        if s["kind"] not in ("deck", "floor") or s["max"][2] <= L["floor_z"] + EPS:
+            continue
+        if not (s["min"][0] <= x <= s["max"][0] and s["min"][1] <= y <= s["max"][1]):
+            continue
+        if any(hole_contains(h, x, y) for h in L["holes"] if h["solid"] == s["id"]):
+            continue
+        if best is None or s["max"][2] > best["max"][2]:
+            best = s
+    return best
+
+
+def lift_arc(L, x0, y0, x1, y1, z_to):
+    """Ballistic flight from the ball resting on the floor at (x0,y0) to resting on z_to at
+    (x1,y1), as core/ launches it (docs/core.md, Lift pads): the ball's CENTRE peaks at
+    lid_z - 2r - lift_lid_margin. Works on the contact point (centre - r) internally.
+    Returns (T, vz, samples[(t, x, y, z_centre)]) or None when there is no headroom."""
+    r = L["ball"]["radius"]
+    z0 = L["floor_z"]
+    zp = L["lid_z"] - 2 * r - LIFT_LID_MARGIN - r
+    if zp <= z_to + 1e-5:
+        return None
+    vz = math.sqrt(2 * G_NOM * (zp - z0))
+    T = vz / G_NOM + math.sqrt(2 * (zp - z_to) / G_NOM)
+    out = []
+    n = 400
+    for i in range(n + 1):
+        t = T * i / n
+        f = t / T
+        out.append((t, x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, z0 + vz * t - 0.5 * G_NOM * t * t + r))
+    return T, vz, out
+
+
+def arc_collision(L, samples, margin, landing=None):
+    """First (t, what) where the ball's sphere (+margin) meets a solid, the frame or the lid.
+    As in core/, the final descent onto the top face of the landing deck is exempt."""
+    r = L["ball"]["radius"]
+    W, H = L["interior"]["width"], L["interior"]["height"]
+    holes_of = {}
+    for h in L["holes"]:
+        holes_of.setdefault(h["solid"], []).append(h)
+    tol = 2e-5
+    t_apex = max(samples, key=lambda q: q[3])[0]
+    for t, x, y, zc in samples:
+        if abs(x) > W / 2 - r + tol or abs(y) > H / 2 - r + tol:
+            return t, "the frame"
+        if zc + r > L["lid_z"] + tol:
+            return t, "the lid"
+        for s in L["solids"]:
+            zlo, zhi = s["min"][2], s["max"][2]
+            if s is landing and t > t_apex and zc - r >= zhi - tol:
+                continue
+            if zc - r >= zhi - tol - margin or zc + r <= zlo + tol - margin:
+                continue
+            # clearance = distance from the sphere surface; grow the sphere by `margin`
+            rm = r + margin
+            if zlo <= zc <= zhi:
+                re = rm
+            else:
+                dz = (zc - zhi) if zc > zhi else (zlo - zc)
+                re = math.sqrt(max(rm * rm - dz * dz, 0.0))
+            if disc_hits_footprint(s, holes_of.get(s["id"], []), x, y, re - tol):
+                return t, s["id"]
+    return None
+
+
+def check_lifts(L, R):
+    """Contract checks for every lift pad. Returns the list of valid lifts."""
+    ok = []
+    if not L.get("lifts"):
+        return ok
+    r = L["ball"]["radius"]
+    W, H = L["interior"]["width"], L["interior"]["height"]
+    fz = L["floor_z"]
+    holes_of = {}
+    for h in L["holes"]:
+        holes_of.setdefault(h["solid"], []).append(h)
+    for lf in L["lifts"]:
+        tag = "lift %s" % lf["id"]
+        px, py = lf["pos"]
+        pr = lf["radius"]
+        tx, ty = lf["to"]
+        errs = len(R.errors)
+        # 1. on the floor, inside the interior, clear of walls (any ball centre on the pad)
+        if abs(px) > W / 2 - r - pr + EPS or abs(py) > H / 2 - r - pr + EPS:
+            R.err("%s: pad (radius %.1f mm) is closer than a ball radius to the frame" % (tag, pr * 1000))
+        for s in L["solids"]:
+            if s["min"][2] < fz + 2 * r - EPS and s["max"][2] > fz + EPS:
+                if rect_dist(px, py, s["min"], s["max"]) < r + pr - EPS:
+                    R.err("%s: pad is not clear of %s (a ball on the pad would intersect it)" % (tag, s["id"]))
+        # 2. a hole above with r + 1 mm clearance around the vertical path
+        above = [s for s in L["solids"] if s["min"][2] > fz + 2 * r - EPS
+                 and s["min"][0] <= px <= s["max"][0] and s["min"][1] <= py <= s["max"][1]]
+        if not above:
+            R.err("%s: nothing above the pad (a lift needs a deck with a hole over it)" % tag)
+        for s in above:
+            if not any(disc_in_hole(h, px, py, r + LIFT_HOLE_CLEAR) for h in holes_of.get(s["id"], [])):
+                R.err("%s: no hole in %s clears the vertical path by ball radius + 1 mm" % (tag, s["id"]))
+        # 3. `to` on a deck top, r + 2 mm from any hole or deck edge; a ball at `to` overlaps no wall
+        deck = deck_top_at(L, tx, ty)
+        if deck is None:
+            R.err("%s: `to` (%.4f, %.4f) is not on a deck top" % (tag, tx, ty))
+            continue
+        zt = deck["max"][2]
+        need = r + LIFT_TO_CLEAR
+        if (tx - need < deck["min"][0] - EPS or tx + need > deck["max"][0] + EPS
+                or ty - need < deck["min"][1] - EPS or ty + need > deck["max"][1] + EPS):
+            R.err("%s: `to` is closer than r + 2 mm to the edge of %s" % (tag, deck["id"]))
+        for h in holes_of.get(deck["id"], []):
+            if disc_hits_hole(h, tx, ty, need):
+                R.err("%s: `to` is closer than r + 2 mm to a hole in %s" % (tag, deck["id"]))
+        for w in L["solids"]:
+            if w is deck or w["min"][2] > zt + 2 * r or w["max"][2] <= zt + EPS:
+                continue
+            if rect_dist(tx, ty, w["min"], w["max"]) < r - EPS:
+                R.err("%s: a ball at `to` would intersect %s" % (tag, w["id"]))
+        # 4. the arc, from the pad centre and from 8 points on the pad rim
+        starts = [(px, py)] + [(px + pr * math.cos(k * math.pi / 4), py + pr * math.sin(k * math.pi / 4))
+                               for k in range(8)]
+        worst = None
+        for i, (sx, sy) in enumerate(starts):
+            arc = lift_arc(L, sx, sy, tx, ty, zt)
+            if arc is None:
+                R.err("%s: no headroom: the peak allowed under the lid is below the landing deck" % tag)
+                break
+            T, vz, samples = arc
+            hit = arc_collision(L, samples, LIFT_ARC_MARGIN, landing=deck)
+            if hit:
+                where = "centre" if i == 0 else "rim point %d" % i
+                worst = worst or (where, hit)
+        if worst:
+            R.err("%s: arc from the pad %s meets %s at t = %.0f ms (margin %.1f mm)" % (
+                tag, worst[0], worst[1][1], worst[1][0] * 1000, LIFT_ARC_MARGIN * 1000))
+        if len(R.errors) > errs:
+            continue
+        # info: flight and run-out ahead of the landing point
+        T, vz, samples = lift_arc(L, px, py, tx, ty, zt)
+        d = math.hypot(tx - px, ty - py)
+        vh = d / T
+        ux, uy = (tx - px) / max(d, 1e-9), (ty - py) / max(d, 1e-9)
+        run = 0.0
+        while run < 0.05:
+            qx, qy = tx + ux * (run + 0.0005), ty + uy * (run + 0.0005)
+            blocked = (abs(qx) > W / 2 - r or abs(qy) > H / 2 - r
+                       or deck_top_at(L, qx, qy) is not deck
+                       or any(rect_dist(qx, qy, w["min"], w["max"]) < r for w in L["solids"]
+                              if w is not deck and w["min"][2] <= zt + 2 * r and w["max"][2] > zt + EPS))
+            if blocked:
+                break
+            run += 0.0005
+        R.note("%s: pad (%.1f, %.1f) r %.1f mm -> deck %s at (%.1f, %.1f); hop %.1f mm, launch %.2f m/s up "
+               "+ %.2f m/s across, %.0f ms; clear run-out ahead %s" % (
+                   lf["id"], px * 1000, py * 1000, pr * 1000, deck["id"], tx * 1000, ty * 1000, d * 1000,
+                   vz, vh, T * 1000, ">= 50 mm" if run >= 0.05 else "%.0f mm" % (run * 1000)))
+        if run < LIFT_RUNOUT_WARN:
+            R.warn("%s lands only %.0f mm before an edge, hole or wall in its direction of travel" % (
+                lf["id"], run * 1000))
+        ok.append(lf)
+    return ok
 
 # ---------------------------------------------------------------- reachability
 class Grid:
@@ -280,8 +515,10 @@ def build_level(L, G, h, rc):
     return free, sup
 
 
-def analyse(L, rc, want_maps=False):
-    """Returns dict with solvable flag, components, gem/exit reach and maps."""
+def analyse(L, rc, want_maps=False, lifts=None):
+    """Returns dict with solvable flag, components, gem/exit reach and maps.
+    With `lifts`, pads add edges floor -> deck (the graph may then have cycles, so the
+    gem route search is skipped; use it for the recovery report only)."""
     r = L["ball"]["radius"]
     G = Grid(L)
     nx, ny = G.nx, G.ny
@@ -393,7 +630,26 @@ def analyse(L, rc, want_maps=False):
                 nc = flood(hl, kl)
                 comps[cid]["edges"].add(nc)
                 work.append(nc)
+        for lf in (lifts or []):
+            pi, pj = G.ij(*lf["pos"])
+            if comp_of.get((h, pj * nx + pi)) != cid:
+                continue
+            deck = deck_top_at(L, *lf["to"])
+            ht = round(deck["max"][2], 7)
+            if ht not in levels:
+                continue
+            ti, tj = G.ij(*lf["to"])
+            kt = tj * nx + ti
+            if not (levels[ht][0][kt] and levels[ht][1][kt]):
+                continue
+            if (ht, kt) not in comp_of:
+                work.append(flood(ht, kt))
+            comps[cid]["edges"].add(comp_of[(ht, kt)])
+            comps[cid].setdefault("lift_edges", set()).add(comp_of[(ht, kt)])
     res["comps"] = comps
+    res["root"] = root
+    if lifts is not None:
+        return res
     res["bad_landings"] = bad_landings
 
     # gems / exit per component
@@ -524,6 +780,7 @@ def check_file(path, min_corridor, show_map):
     if not any(abs(L["exit"]["pos"][2] - h) < 0.001 for h in hs):
         R.err("exit z=%.4f is not on a support surface" % L["exit"]["pos"][2])
 
+    good_lifts = check_lifts(L, R)
     res = analyse(L, r)
     if not res["ok_start"]:
         R.err(res["start_err"])
@@ -563,8 +820,49 @@ def check_file(path, min_corridor, show_map):
         R.note("narrowest passage on the best route: %.1f mm = %.2f ball diameters" % (2 * lo * 1000, width_d))
         if width_d < min_corridor - 1e-3:
             R.warn("route needs a passage of %.2f ball diameters (< %.2f)" % (width_d, min_corridor))
+    if res.get("comps"):
+        recovery_report(L, R, res, good_lifts)
     m = ascii_maps(L, res) if show_map else None
     return R, m
+
+
+def back_to_start(res):
+    """Region ids (reachable from the start) that can get back to the start region."""
+    comps, root = res["comps"], res["root"]
+    rev = {}
+    for cid, c in enumerate(comps):
+        for n in c["edges"]:
+            rev.setdefault(n, set()).add(cid)
+    seen, q = {root}, deque([root])
+    while q:
+        c = q.popleft()
+        for p in rev.get(c, ()):
+            if p not in seen:
+                seen.add(p)
+                q.append(p)
+    return seen
+
+
+def recovery_report(L, R, res, lifts):
+    """How many reachable regions can return to the start region, without and with lifts."""
+    r = L["ball"]["radius"]
+    n0 = len(res["comps"])
+    b0 = len(back_to_start(res))
+    if not lifts:
+        R.note("recovery: %d of %d reachable region(s) can get back to the start region (no lifts)" % (b0, n0))
+        return
+    rl = analyse(L, r, lifts=lifts)
+    back = back_to_start(rl)
+    used = sum(1 for c in rl["comps"] if c.get("lift_edges"))
+    R.note("recovery: %d of %d reachable region(s) can get back to the start region with lifts "
+           "(%d of %d without); %d region(s) hold a pad" % (len(back), len(rl["comps"]), b0, n0, used))
+    stuck = [c for i, c in enumerate(rl["comps"]) if i not in back]
+    for c in stuck:
+        xs = [res["grid"].xy(*reversed(divmod(k, res["grid"].nx)))[0] for k in c["cells"]]
+        ys = [res["grid"].xy(*reversed(divmod(k, res["grid"].nx)))[1] for k in c["cells"]]
+        if c["cells"]:
+            R.note("  no way back from the region at z=%.4f spanning x %.0f..%.0f mm, y %.0f..%.0f mm" % (
+                c["h"], min(xs) * 1000, max(xs) * 1000, min(ys) * 1000, max(ys) * 1000))
 
 
 def main():

@@ -47,6 +47,9 @@ layout(constant_id = 2) const int kCrystal = 7;
 // Key-light specular on the wood base layer (kind 0 flag 16) x this; the brass and
 // the ball keep theirs. 0.4: the head-on lift on walnut about 10 % (was 25 %).
 layout(constant_id = 3) const float kWoodSpec = 1.0;
+// See-through upper deck (renderer.cpp x-ray pipelines): 0 off, 1 opaque pass with
+// the upper wood cut away, 2 the upper wood blended (colour), 3 its depth pre-pass.
+layout(constant_id = 4) const int kXray = 0;
 
 const float PI = 3.14159265;
 
@@ -345,6 +348,15 @@ void main()
 {
 	const int kind = pc.misc.y;
 	const bool lightmapped = (pc.misc.z & 1) != 0;
+	if (kXray != 0) {
+		bool upper = vLocal.z > frame.xray.y; // only wood level draws use these pipelines
+		if (kXray == 1 && upper) discard;
+		if (kXray >= 2 && !upper) discard;
+		if (kXray == 3) {
+			outColor = vec4(0.0);
+			return;
+		}
+	}
 	const vec3 camPos = frame.views[pc.misc.x].camPos.xyz;
 	const mat3 envRot = mat3(frame.envRot);
 	vec3 N = normalize(vNrm);
@@ -368,6 +380,15 @@ void main()
 	if (kind == 6) {
 		float r = length(vLocal.xy);
 		float g = exp(-r * r * 6.0) * (1.0 - smoothstep(0.7, 1.0, r));
+		outColor = vec4(pc.albedo.rgb * g * pc.mat.z * frame.params.x, 0.0);
+		return;
+	}
+	// ---- soft ring (kind 8): lift pad glow ring / landing marker. Additive.
+	if (kind == 8) {
+		float r = length(vLocal.xy);
+		float ring = exp(-pow((r - pc.mat.x) / max(pc.mat.y, 0.02), 2.0));
+		float dotc = pc.mat.w * exp(-r * r * 60.0);
+		float g = (ring + dotc) * (1.0 - smoothstep(0.85, 1.0, r));
 		outColor = vec4(pc.albedo.rgb * g * pc.mat.z * frame.params.x, 0.0);
 		return;
 	}
@@ -497,6 +518,10 @@ void main()
 	const bool bezel = (pc.misc.z & 2) != 0;
 	float amp = (kind == 0 && !bezel && kRelief) ? pc.albedo.w : 0.0;
 	float finishW = (kind == 0 && !bezel && kFinish) ? pc.mat.w : 0.0;
+	// Rustic wood: open grain, matte, hand-worn (strength 0..1).
+	const float rustic = (kind == 0 && (pc.misc.z & 32) != 0) ? clamp(pc.albedo.x, 0.0, 1.0) : 0.0;
+	amp *= 1.0 + 0.6 * rustic;
+	finishW *= 1.0 - rustic;
 	vec3 Tg = vec3(1.0, 0.0, 0.0), Bg = vec3(0.0, 1.0, 0.0), Ngeo = N;
 	float coherence = 0.0, hRel = 0.5, selfShadow = 1.0, ntLen = 1.0;
 	if (kind == 0) {
@@ -559,6 +584,12 @@ void main()
 			Tg = normalize(T - N * dot(N, T));
 			Bg = cross(N, Tg);
 		}
+		if (rustic > 0.0) {
+			float lum = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+			albedo = mix(albedo, lum * vec3(1.10, 0.98, 0.84), 0.30 * rustic);
+			rough = mix(rough, 1.0 - (1.0 - rough) * 0.45, rustic);
+			coherence *= 1.0 - 0.5 * rustic;
+		}
 		if (kSpecAA) {
 			// Toksvig from the filtered normal's shortening, plus the screen-space
 			// normal variance (Tokuyoshi-Kaplanyan): widen roughness, not alias.
@@ -605,6 +636,14 @@ void main()
 		spec = mix(spec, dyn.rgb, clamp(w, 0.0, 1.0));
 	}
 	vec3 specAmbient = spec * (F0 * ab.x + ab.y);
+	// Rustic: less sheen, and softer highlights on the bevels (off-axis normals).
+	float rusticSpec = 1.0;
+	if (rustic > 0.0) {
+		vec3 an = abs(Ngeo);
+		float edge = 1.0 - pow(max(an.x, max(an.y, an.z)), 8.0);
+		rusticSpec = (1.0 - 0.6 * rustic) * (1.0 - 0.5 * rustic * edge);
+		specAmbient *= 1.0 - 0.5 * rustic;
+	}
 
 	// ---- grounding from the live ball (it is not in the bake)
 	float ballAo = (kind != 1 && !kNoBallShadow) ? 1.0 - 0.85 * sphOcclusion(vWorld, N, frame.ball) : 1.0;
@@ -615,6 +654,8 @@ void main()
 	vec3 color;
 	if (kind == 0 && lightmapped) {
 		vec3 baked = decodeRgbm(texture(lightmapTex, vUv1));
+		// X-ray: lift the lower level's baked light a little while the deck is faded.
+		if (kXray == 1) baked *= 1.0 + frame.xray.z * frame.xray.x;
 		// The key light is roughly half the baked light where it reaches: take
 		// that share out under the ball's shadow.
 		float keyShare = 0.55 * clamp(NoL, 0.0, 1.0);
@@ -623,7 +664,7 @@ void main()
 		color = diffuse + specAmbient * aoTex * ballAo;
 		if (!kNoKeySpec && NoL > 0.0) {
 			color += woodKeySpec(N, V, L, NoV, rough, F0, Tg, Bg, coherence) * frame.keyColor.rgb * shadow * selfShadow *
-			         (((pc.misc.z & 16) != 0) ? kWoodSpec : 1.0);
+			         (((pc.misc.z & 16) != 0) ? kWoodSpec : 1.0) * rusticSpec;
 		}
 		// Relief self-shadow also darkens the baked key share.
 		color *= mix(1.0, selfShadow, keyShare);
@@ -638,7 +679,7 @@ void main()
 			vec3 s = kNoKeySpec ? vec3(0.0) : keySpecular(N, V, L, NoV, rough, F0, F);
 			if (kNoKeySpec) F = F0;
 			if (kind == 0 && !kNoKeySpec) s = woodKeySpec(N, V, L, NoV, rough, F0, Tg, Bg, coherence);
-			if ((pc.misc.z & 16) != 0) s *= kWoodSpec;
+			if ((pc.misc.z & 16) != 0) s *= kWoodSpec * rusticSpec;
 			vec3 direct = diffColor * (1.0 - F) / PI * NoL + s;
 			color += direct * frame.keyColor.rgb * shadow * selfShadow;
 		}
@@ -667,5 +708,16 @@ void main()
 
 	if (kind == 0) color += crystalAndExitLight(albedo, Ngeo);
 	color += albedo * emissive;
+	if (kXray == 2) {
+		// Faded upper wood: ~22 % on the deck top, more on wall tops, ~70 % on the
+		// vertical faces (hole rims, deck edges, wall sides) so the outlines stay.
+		vec3 zAxis = normalize(mat3(pc.model)[2]);
+		float side = 1.0 - abs(dot(normalize(vNrm), zAxis));
+		float a = mix(0.22, 0.36, step(frame.xray.y + 0.0049, vLocal.z)); // above the deck top: wall tops
+		a = mix(a, 0.72, smoothstep(0.3, 0.8, side));
+		a = mix(1.0, a, frame.xray.x);
+		outColor = vec4(color * frame.params.x * a, a);
+		return;
+	}
 	outColor = vec4(color * frame.params.x, 1.0);
 }

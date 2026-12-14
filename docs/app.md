@@ -73,6 +73,14 @@ One command buffer and one submit per frame (`dxr::VkFrameRing`, 3 in flight):
 | `wood` | 7 | bits 1 relief (POM), 2 specular AA, 4 grain anisotropy, 8 finish layer, 16 relief self-shadow | relief +1.1 (first version, before the step cut and brass_floor exclusion); relief + self-shadow +1.75; spec AA and grain within noise; finish +1.0; all five +3.3 (round 4, at scale 1, 2x) |
 | `relief_gain` | 1.0 | 0 to 8 | x the real relief height |
 | `wood_spec` | 0.4 | 0 to 2 | key-light specular on the wood base layer x this (brass and ball unchanged); 1 = the previous look. Head-on lift on walnut about 10 % (25 % at 1), oak about 6 % (14 %). For the owner to judge |
+| `rustic` | 1 | 0 or 1 | rustic oak walls (see "Rustic wood"); 0 = the previous oiled look, for A/B |
+| `rustic_oak`, `rustic_walnut` | 1, 0 | 0 to 1 | rustic strength per wood: oak = the walls, walnut = the upper deck play surface (try 0.5 for a milder deck) |
+| `rustic_brass` | 0 | 0 to 1 | the same matte treatment on the brushed-brass frame and bezel (the outermost surround, which reads as pale wood on the panel); for A/B only |
+| `lift_start` | -1 | pad index | test hook: start the ball at rest on lift pad N (also after a restart); for checking pads |
+| `xray` | 0 | 0 or 1 | 1 forces the see-through upper deck on (screenshots, tests); see "See-through upper deck" |
+| `tilt_src` | imu | `--es tilt_src touch` (or `--ei tilt_src 1`) | touch tilt test mode (see "Touch tilt test mode"); never persisted |
+| `thump_g`, `thump_ms` | 2.0, 40 | 0.5 to 3 g, 10 to 100 ms | the touch-mode thump's board-normal pseudo-force and length |
+| `autothump_s` | 0 | s | test hook: in touch mode, a thump every N s (adb cannot inject a second finger) |
 | `fif` | 3 | 2 to 4 | GPU frames in flight (the `VkFrameRing` depth); a pacing A/B knob |
 | `adpf` | 1 | 0 / 1 | performance-hint session for the render thread (see "Performance hint (ADPF)") |
 | `crystal` | 255 | bits 1 refraction, 2 dispersion, 4 glints, 8 twinkle, 16 caustic patches, 32 halo, 64 pickup burst, 128 brilliant 12-sided cut | first set (1-4) about 1.0 ms (round 4: crystal 0 vs default); the full set not measured on a cool device (see below) |
@@ -377,6 +385,113 @@ about z, so its long axis stays on the panel's long axis and it is not shrunk. T
 rotation is applied to the render (`FrameInputs.level_to_scene`) and to the sensor input
 (gravity and linear acceleration are rotated from the contract frame into the level
 frame before `Sim::step`), so the simulation stays in level coordinates.
+
+### See-through upper deck ("x-ray")
+
+For finding the lower maze under a mostly closed deck (long_way_down's right half).
+- **Trigger, IMU mode:** one finger held still (under 12 px of movement) for 350 ms.
+  It stays faded while the finger is down and fades back on release. A hold is never
+  a tap (an UP 350 ms or more after the DOWN does not count toward the double tap);
+  any second finger cancels it, so the two-finger depth drag and the three-/four-
+  finger taps are untouched.
+- **Trigger, touch-tilt mode** (one finger is the tilt there): two fingers put down
+  together (the second within 200 ms of the first, so it is not a thump) and held
+  still for 350 ms. Moving them turns it into the depth drag and cancels the x-ray.
+- **Launch option** `--ei xray 1` forces it on (screenshots, tests); never persisted.
+- **What fades:** the wood above the deck's underside (the walnut deck slab and the
+  oak walls standing on it), 150 ms each way (smoothstep). Deck top about 22 %
+  opaque, wall tops 36 %, every vertical face (hole rims, deck edges, wall sides)
+  72 %, so the openings and walls stay outlined. The ball, crystals, exit, brass frame,
+  pillars, lower floor and lower walls stay opaque. While faded the lower level's
+  baked light is lifted by up to 30 % (it fades with the deck, no pop); the ball's
+  live shadow is unchanged.
+- **How:** three pipeline variants of the scene shader, selected by a specialisation
+  constant so the default pipeline has no `discard` and keeps early-Z: (1) the
+  opaque pass draws the wood with its upper part discarded, (2) a depth-only pre-pass
+  of the upper wood, (3) its colour, premultiplied "over", depth-tested against the
+  pre-pass, so only the nearest translucent surface shows (no sorting, no stipple or
+  dither, which ghosts and moires on the lenticular panel). Cost only while held:
+  the wood draws twice more. Logged as `x-ray: ON|off (long press|two-finger hold|
+  launch option)`.
+
+### Lift pads
+
+Drawn from `Level::lifts()` (core; levels' `lifts`). On the lower floor each pad is an
+inlay, larger than its physics radius so it reads at a glance: an ebony ring (radius
+max(physics + 2.4 mm, 1.3 x the ball radius)), a polished brass plate, a dark groove
+at the physics radius and a brass centre (the active spot). Around it a soft lime glow
+ring (kind 8, additive; lime so it is unlike the orange exit or the aqua crystals):
+faint (0.10) at idle, a slow 0.7 Hz pulse when the pad is armed and the ball is on
+the lower floor within 30 mm, steady and bright while the ball is on the pad slow
+enough to fire. While the ball is on the pad the landing point `to` gets a matching
+lime ring on the deck and a dotted arc (14 soft dots along the ballistic path, apex
+under the lid as core computes it) links the two. No text hint.
+On `LiftLaunch`: a spring "thunk" (low body + ringing brass) with a rising noise
+whoosh, the strongest haptic (Thunk, full strength), an expanding lime ring + flash at
+the pad and a lime streak behind the ball for the flight. On the next `Land`: a clean
+wood-block "tock" and a small landing ring. Pads and markers stay visible through the
+see-through deck (they are not wood). Logged: `lift pad '<id>' ...` at load,
+`event LiftLaunch: pad N at v m/s (touch|IMU mode)`, `lift landing: on solid S at ...`.
+Test hook `--ei lift_start N` puts the ball on pad N.
+
+### Rustic wood
+
+The oak walls (default) lose the oiled, clear-coated look: no oil coat, roughness
+pushed toward 1 (`1 - 0.45 (1 - r)`), key specular x0.4 and specular ambient x0.5,
+up to a further 50 % less specular on the bevels (softer edge highlights), relief
+depth x1.6, grain anisotropy halved, albedo 30 % toward a warm grey
+(`lum x (1.10, 0.98, 0.84)`). Parameters only; no new textures. `--ei rustic 0` is
+the previous look. The walnut deck is unchanged by default; `--ef rustic_walnut 0.5`
+gives it a milder version of the same treatment.
+
+### Touch tilt test mode
+
+For judging whether a desktop (mouse / gamepad) version would be fun. `tilt_src touch`
+at launch, or a **four-finger tap** at any time (toggles; short haptic and a
+`tilt source: TOUCH|IMU` log line). Every cold launch starts in IMU mode.
+
+- **Tilt:** a one-finger drag. The finger's offset from the window centre, divided by
+  the short side, sets a target tilt with the downhill side toward the finger: soft knee
+  `12 deg x r / (1 + r^4)^(1/4)`, r = offset / 40 % of the short side (about 10 deg at
+  40 %, 12 deg beyond). Lifting the finger sends the target to level. The tilt follows
+  the target through a critically damped spring (omega 40 rad/s, settles in about
+  150 ms), so it never steps. Logged as `touch tilt: X deg toward (dx, dy)` at each
+  1 deg change.
+- **What tilts:** everything board-attached (level mesh, frame, rim, ball, crystals,
+  exit and its effects, ripple, glints, the ball's shadow) rotates about the screen
+  centre on the glass plane: `level_to_scene` and `level_rot` are pre-multiplied by
+  the tilt rotation. The glass-anchored bezel plate and skirt stay on the glass, and
+  the key light and environment stay fixed in the room. At full tilt the rim lifts
+  away from (or sinks below) the skirt's top edge, which is drawn at the untilted
+  board depth.
+- **Physics:** the IMU is ignored. The core gets world gravity (into the screen) in
+  the tilted board frame, `R^T (0, 0, -9.81)`, mapped to level axes; on entering touch
+  mode the sim is recalibrated flat (true-gravity mode, no tare), and on returning to
+  IMU the device's current pose becomes level. The core API is unchanged.
+- **Thump:** a second finger put down while the first is down, more than 200 ms after
+  it. Fingers that land together (the two-finger depth drag, three- and four-finger
+  taps) are unaffected, and a one-finger tap still counts toward the double tap (which
+  is ignored in touch mode: there is no IMU pose to take). The thump feeds the core a
+  board-normal pseudo-force of `thump_g` g (2.0) for `thump_ms` (40 ms), exactly as
+  a jolt arrives (`linear_accel = (0, 0, -2 g)`), sub-stepped at 2 ms on the sim
+  clock. Logged: `thump: ...`, `thump: ball left the surface`, and 1 s later
+  `thump: ball rose X mm ...`.
+- **Can a thump get the ball back up?** The lower floor is 19.5 mm below the upper
+  deck on first_drop (the ball centre must rise 19.5 mm and travel sideways through a
+  hole). Host sim (core library, 8,800 lower-floor starts per case: 6 mm grid, 8
+  directions, 0.05 and 0.15 m/s, flat and 10 deg tilt toward the motion): **2.0 g x
+  40 ms: 0 of 8,800 reach the upper deck** (a still ball rises 15.4 mm). 2.0 g x 50 ms:
+  184; 2.2 g x 40 ms: 109; 2.5 g x 40 ms: 253; 2.0 g x 60 ms: 320; 3.0 g x 40 ms: 210
+  (it hits the deck underside more often). So with the default thump there is no way
+  back up; `--ef thump_g 2.5` or `--ef thump_ms 60` makes it possible but rare (about
+  3 % of starts, all moving fast near a hole edge).
+- **Inset:** in touch mode the frame-inset check (above) raises every corner by
+  `rho sin(12 deg)` (rho = the corner's distance from the centre: rim, frame edge and
+  the ball's reach), at the full lateral extent. The board is pushed back first
+  (`touch_depth_for_inset`: the requested depth if the board keeps >= 80 % of its
+  no-inset fit, else the largest depth down to -40 mm that does), then scaled by the
+  fit. Logged once per mode change as `touch tilt inset: ...`. IMU mode is unchanged
+  (lift 0, the same clamp).
 
 ### Performance hint (ADPF)
 

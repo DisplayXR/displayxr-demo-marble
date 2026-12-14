@@ -86,6 +86,127 @@ const Value *get_arr_opt(Ctx &c, const Value &obj, const char *key, const std::s
 
 bool finite3(const Vec3 &v) { return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z); }
 
+std::string mm(double m) { return json::number_to_string(std::round(m * 1e5) / 100.0) + " mm"; }
+
+// Holes of each solid, as pointer lists for the geometry queries.
+std::vector<std::vector<const Hole *>> holes_per_solid(const Level &L) {
+    std::vector<std::vector<const Hole *>> out(L.solids().size());
+    for (const Hole &h : L.holes()) out[size_t(h.solid)].push_back(&h);
+    return out;
+}
+
+// Validates one lift pad and resolves its landing deck. Uses Tuning{} defaults.
+bool check_lift(const Level &L, const std::vector<std::vector<const Hole *>> &hp, Lift &lf, const std::string &w,
+                std::string &err) {
+    const Tuning T;
+    const double r = L.ball_radius();
+    const double hw = L.interior_width() * 0.5, hh = L.interior_height() * 0.5;
+    const double z0 = L.floor_z() + r;
+    auto overlaps = [&](geom::D3 p, double query, int &which, geom::SurfaceHit &hit) {
+        for (size_t k = 0; k < L.solids().size(); ++k)
+            if (geom::holed_box_query(L.solids()[k], hp[k].data(), int(hp[k].size()), p, query, hit)) {
+                which = int(k);
+                return true;
+            }
+        return false;
+    };
+
+    // 1. The pad: every ball position the trigger accepts must sit on the floor, inside the frame.
+    std::vector<geom::D3> starts{{lf.pos.x, lf.pos.y, z0}};
+    for (int k = 0; k < 8; ++k) {
+        double a = k * 3.14159265358979323846 / 4;
+        starts.push_back({lf.pos.x + lf.radius * std::cos(a), lf.pos.y + lf.radius * std::sin(a), z0});
+    }
+    for (const geom::D3 &p : starts) {
+        if (std::fabs(p.x) > hw - r + 1e-6 || std::fabs(p.y) > hh - r + 1e-6) {
+            err = w + ": the pad (radius " + mm(lf.radius) + ") puts the ball outside the frame";
+            return false;
+        }
+        int k;
+        geom::SurfaceHit hit;
+        if (overlaps(p, r - 1e-5, k, hit)) {
+            err = w + ": a ball resting on the pad overlaps solid \"" + L.solids()[size_t(k)].id + "\" (pads go on the open floor)";
+            return false;
+        }
+    }
+
+    // 2. The landing: on top of a deck solid, at least r + margin from any hole or edge.
+    int best = -1;
+    double top = -1e9;
+    for (size_t k = 0; k < L.solids().size(); ++k) {
+        const Solid &so = L.solids()[k];
+        if (so.max.z > top && so.max.z + 2 * r <= L.lid_z() + 1e-6 &&
+            geom::in_region(so, hp[k].data(), int(hp[k].size()), {lf.to.x, lf.to.y}, 0)) {
+            best = int(k);
+            top = so.max.z;
+        }
+    }
+    if (best < 0) {
+        err = w + ": `to` (" + json::number_to_string(lf.to.x) + ", " + json::number_to_string(lf.to.y) + ") is not on top of any solid";
+        return false;
+    }
+    lf.to_solid = best;
+    lf.to_z = float(top);
+    const geom::D3 p1{lf.to.x, lf.to.y, top + r};
+    double ring = r + T.lift_landing_margin;
+    for (int k = 0; k < 16; ++k) {
+        double a = k * 3.14159265358979323846 / 8;
+        geom::D2 q{lf.to.x + ring * std::cos(a), lf.to.y + ring * std::sin(a)};
+        bool ok = false;
+        for (size_t j = 0; j < L.solids().size() && !ok; ++j)
+            ok = std::fabs(L.solids()[j].max.z - top) < 1e-5 && geom::in_region(L.solids()[j], hp[j].data(), int(hp[j].size()), q, 0);
+        if (!ok) {
+            err = w + ": `to` must be at least ball radius + " + mm(T.lift_landing_margin) + " (" + mm(ring) +
+                  ") from any hole or edge of the deck it lands on";
+            return false;
+        }
+    }
+    {
+        int k;
+        geom::SurfaceHit hit;
+        if (overlaps(p1, r - 1e-5, k, hit)) {
+            err = w + ": a ball landing at `to` overlaps solid \"" + L.solids()[size_t(k)].id + "\"";
+            return false;
+        }
+    }
+
+    // 3. The arc: apex under the lid, and clear of every solid along the way.
+    const double apex = L.lid_z() - 2 * r - T.lift_lid_margin;
+    if (!(apex > p1.z + 1e-4) || !(apex > z0)) {
+        err = w + ": the lid is too low: the arc apex would be " + mm(apex) + " (lid_z - ball diameter - " +
+              mm(T.lift_lid_margin) + "), which must be above the landing height " + mm(p1.z);
+        return false;
+    }
+    const double g = 9.81;
+    for (size_t si = 0; si < starts.size(); ++si) {
+        geom::D3 v0;
+        double Tf;
+        geom::lift_arc(starts[si], p1, apex, g, v0, Tf);
+        const int N = 400;
+        for (int i = 1; i <= N; ++i) {
+            geom::D3 p = geom::arc_point(starts[si], v0, g, Tf * i / N);
+            if (std::fabs(p.x) > hw - r + 1e-6 || std::fabs(p.y) > hh - r + 1e-6) {
+                err = w + ": the arc leaves the frame";
+                return false;
+            }
+            for (size_t k = 0; k < L.solids().size(); ++k) {
+                geom::SurfaceHit hit;
+                if (!geom::holed_box_query(L.solids()[k], hp[k].data(), int(hp[k].size()), p, r + T.lift_clearance, hit)) continue;
+                // Coming down onto the top face of the landing deck is the landing itself.
+                if (int(k) == best && hit.normal.z > 0.999 && i > N / 2) continue;
+                err = w + ": the arc from the pad " + (si == 0 ? std::string("centre") : std::string("edge")) +
+                      " passes within " + mm(hit.dist - r) + " of solid \"" + L.solids()[k].id + "\" at (" +
+                      json::number_to_string(std::round(p.x * 1e4) / 1e4) + ", " + json::number_to_string(std::round(p.y * 1e4) / 1e4) +
+                      ", " + json::number_to_string(std::round(p.z * 1e4) / 1e4) + "); it needs " + mm(T.lift_clearance) +
+                      ". The hole above the pad must clear the whole pad by ball radius + " + mm(T.lift_clearance) +
+                      ", allowing for the arc drifting toward `to` as it rises";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 bool load_level(const char *text, size_t len, Level &out, std::string &err) {
@@ -268,6 +389,35 @@ bool load_level(const char *text, size_t len, Level &out, std::string &err) {
         }
     }
 
+    if (const Value *lv = get_arr_opt(c, root, "lifts", R, ok)) {
+        auto hp = holes_per_solid(L);
+        std::set<std::string> lids;
+        for (size_t i = 0; i < lv->arr.size(); ++i) {
+            const Value &v = lv->arr[i];
+            std::string w = R + ".lifts[" + std::to_string(i) + "]";
+            if (v.type != Type::Object) { err = w + ": expected an object"; return false; }
+            Lift lf{};
+            float p[2], t[2];
+            if (!get_str(c, v, "id", w, lf.id) || !get_vec(c, v, "pos", w, 2, p) || !get_num(c, v, "radius", w, lf.radius) ||
+                !get_vec(c, v, "to", w, 2, t)) {
+                err = c.err;
+                return false;
+            }
+            w += " (\"" + lf.id + "\")";
+            if (lf.id.empty()) { err = w + ": id must not be empty"; return false; }
+            if (!lids.insert(lf.id).second) { err = w + ": duplicate lift id"; return false; }
+            if (!(lf.radius > 0) || !(lf.radius < 0.05f)) { err = w + ": radius must be in (0, 0.05) m"; return false; }
+            if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(t[0]) || !std::isfinite(t[1])) {
+                err = w + ": pos and to must be finite";
+                return false;
+            }
+            lf.pos = {p[0], p[1]};
+            lf.to = {t[0], t[1]};
+            if (!check_lift(L, hp, lf, w, err)) return false;
+            L.lifts_.push_back(lf);
+        }
+    } else if (!ok) { err = c.err; return false; }
+
     L.valid_ = true;
     out = std::move(L);
     err.clear();
@@ -314,6 +464,16 @@ std::string save_level(const Level &L) {
     o += "\n  ]";
     if (L.has_exit())
         o += ",\n  \"exit\": { \"pos\": " + v3(L.exit().pos) + ", \"radius\": " + number_to_string(L.exit().radius) + " }";
+    if (!L.lifts().empty()) {
+        o += ",\n  \"lifts\": [";
+        for (size_t i = 0; i < L.lifts().size(); ++i) {
+            const Lift &l = L.lifts()[i];
+            o += (i ? ",\n    " : "\n    ");
+            o += "{ \"id\": " + quote(l.id) + ", \"pos\": " + v2(l.pos) + ", \"radius\": " + number_to_string(l.radius) +
+                 ", \"to\": " + v2(l.to) + " }";
+        }
+        o += "\n  ]";
+    }
     o += "\n}\n";
     return o;
 }

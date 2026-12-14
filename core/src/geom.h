@@ -70,5 +70,17 @@ bool holed_box_query(const Solid &s, const Hole *const *holes, int nh, D3 p, dou
 // True if a hole's 2D shape contains q (open interior).
 bool hole_contains(const Hole &h, D2 q, double eps = 0);
 
+// Ballistic arc under gravity g along -z from p0 to p1 whose apex (centre) is at apex_z.
+// Returns false if apex_z is not above both ends. v0 = launch velocity, T = flight time.
+//   vz0 = sqrt(2 g (apex - z0)),  T = vz0/g + sqrt(2 (apex - z1)/g),  v_xy = (p1 - p0)_xy / T
+inline bool lift_arc(D3 p0, D3 p1, double apex_z, double g, D3 &v0, double &T) {
+    if (!(g > 0) || !(apex_z > p0.z) || !(apex_z > p1.z)) return false;
+    double vz = std::sqrt(2 * g * (apex_z - p0.z));
+    T = vz / g + std::sqrt(2 * (apex_z - p1.z) / g);
+    v0 = D3{(p1.x - p0.x) / T, (p1.y - p0.y) / T, vz};
+    return true;
+}
+inline D3 arc_point(D3 p0, D3 v0, double g, double t) { return D3{p0.x + v0.x * t, p0.y + v0.y * t, p0.z + v0.z * t - 0.5 * g * t * t}; }
+
 }  // namespace geom
 }  // namespace marble

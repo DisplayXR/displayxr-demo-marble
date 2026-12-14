@@ -84,6 +84,7 @@ test and debug hook.
 | `GemCollected` | The ball sphere overlaps the gem sphere | gem index | speed, m/s | centre |
 | `ExitReached` | Over the exit disc **and all gems collected**. Fires once. | 0 | speed, m/s | centre |
 | `RollTick` | Every `roll_tick_distance` (3 mm) travelled while supported | supporting solid index or `kIdFloor` | speed, m/s | centre |
+| `LiftLaunch` | A lift pad fired (appended at the end of the enum; the other values keep their numbers) | index into `Level::lifts()` | launch speed, m/s | pad centre, at `floor_z` |
 
 Impulse scale: the default ball weighs 3.0 g (4.5 mm radius, steel). Dropping it onto the deck at
 0.8 m/s gives about 0.003 N·s. Hit events need an impact speed above about 0.03 m/s, so a resting
@@ -213,6 +214,68 @@ The input is the raw `gravity` and `linear_accel`, already rotated into the cont
 | `land_min_rise` | 0.002 | m; a hop whose centre rose at least this much ends in `Land` |
 | `max_frame_dt` | 0.1 | s; clamp on the `step()` dt |
 
+## Lift pads (optional `lifts`, added 2026-12-13)
+
+API additions (all appended; nothing existing moved):
+- `struct Lift { std::string id; Vec2 pos; float radius; Vec2 to; float to_z; int to_solid; }`. `to_z`
+  and `to_solid` are the deck top under `to`, resolved by `load_level`.
+- `Level::lifts()`.
+- `EventType::LiftLaunch`, at the end of the enum.
+- `Tuning` fields:
+
+  | Field | Default | Effect |
+  |---|---|---|
+  | `lift_trigger_g` | 0.8 | Board-normal \|linear_accel.z\| that fires a pad, in g |
+  | `lift_lid_margin` | 0.001 | Apex of the ball's centre ≤ `lid_z` − ball diameter − this |
+  | `lift_clearance` | 0.001 | Load check: the arc keeps this clear of hole rims and walls |
+  | `lift_landing_margin` | 0.002 | Load check: `to` is at least r + this from a hole or deck edge |
+  | `lift_max_speed` | 0.15 | m/s; the ball must be nearly at rest on the pad |
+
+- `Sim` accessors: `lift_armed(i)`, `lift_in_flight()`.
+
+**Trigger.** All of these must hold:
+- The ball is supported on the floor (centre within 1 mm of `floor_z` + r) with its centre inside
+  the pad disc.
+- It moves at ≤ `lift_max_speed`.
+- \|`linear_accel.z`\| ≥ `lift_trigger_g` × g, in either direction: a snap away or a thump toward
+  the viewer. The raw input is used, before the dead zone and gain.
+
+**Launch.** The velocity is replaced directly, so the 3 g pseudo-force clamp does not limit it.
+From the ball's actual position p0 to p1 = (`to`, `to_z` + r), with apex z_a = `lid_z` − 2r −
+`lift_lid_margin`:
+
+  v_z = √(2g(z_a − z0)),  T = v_z/g + √(2(z_a − z1)/g),  v_xy = (p1 − p0)_xy / T
+
+Here g = `gravity` × `gravity_scale` along −z, which is 9.81 by default. With the shipped geometry
+(lid 25 mm, floor −20 mm, r 4.5 mm, deck top −0.5 mm), the apex of the centre is 15 mm and the
+ball's top peaks at 19.5 mm, 5.5 mm under the lid. A launch 40 mm across goes at about 0.84 m/s.
+
+**During the flight** (launch to the next supporting contact), the jolt pseudo-force is
+ignored, so the rest of the jolt cannot add to the launch. Tilted gravity still acts: a 10° tilt
+moves the landing point by about 13 mm (tested; it still lands on the deck in a level with room).
+
+**Re-arm.** A pad disarms when it fires, and re-arms whenever the ball is not resting on it,
+which is true as soon as the ball is airborne. A long jolt therefore fires once (tested with
+100 ms), and a ball that comes back to the pad can fire again.
+
+**Validation in `load_level`.** It uses the `Tuning{}` defaults; arc geometry does not depend
+on g. A failure names the pad, e.g. `level.lifts[0] ("big"): the arc from the pad edge passes
+within 0.94 mm of solid "deck0" at (0.0149, 0, -0.0063); it needs 1 mm ...`. The checks:
+- id unique and non-empty; radius in (0, 0.05) m; `pos` and `to` are finite `[x, y]`.
+- A ball resting anywhere on the pad (centre and 8 points on the pad's edge) fits in the frame
+  and touches no solid.
+- `to` lies on top of a solid. The highest such top under the lid is chosen, and every point at
+  r + 2 mm around `to` is on a solid with that same top, so seams between abutting decks are
+  fine. A ball at `to` overlaps nothing.
+- The apex is above the landing height (otherwise: "the lid is too low").
+- The arc from the pad centre and from each of the 8 edge points, sampled 400 times, stays in
+  the frame and keeps `lift_clearance` from every solid. The one exception is the final descent
+  onto the top face of the landing deck.
+
+**Off-pad behaviour is unchanged.** A level without `lifts` runs exactly as before. With `lifts`
+present, an off-pad trajectory matches the same level without the key bit for bit (host test).
+A run against a frozen copy of the pre-change library also matched bit for bit.
+
 ## Jolts: what real physics gives
 
 In the device frame the ball feels −(device acceleration). If a snap of A g along device −z
@@ -267,7 +330,14 @@ after 25 ms at 0.55 m/s).
 6. **Effective gravity has a constant magnitude.** The measured |g| is ignored and only its
    direction is used, so the game speed does not depend on sensor calibration.
 7. **The underside of a deck is a `WallHit`.** `LidHit` is only the glass lid.
-8. **Level fields are partly optional.** `exit`, `gems`, `holes`, `solids` and `name` may be
+8. **Lift pads, where I read the contract differently:**
+   - The jolt pseudo-force is ignored for the whole flight, not just one step. A jolt lasts 20 to
+     60 ms, which spans several steps.
+   - The trigger takes either sign of the board-normal jolt.
+   - The launch uses `gravity` × `gravity_scale`, not a fixed 9.81.
+   - "Rests on the pad" is read as speed ≤ 0.15 m/s.
+   - The apex is read as the ball's *centre* ≤ `lid_z` − diameter − 1 mm.
+9. **Level fields are partly optional.** `exit`, `gems`, `holes`, `solids` and `name` may be
    missing (`has_exit()` tells), and unknown keys are ignored.
 
 ## What the app must know

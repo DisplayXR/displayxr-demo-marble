@@ -51,6 +51,32 @@ struct GemDraw
 };
 constexpr float kBurstS = 0.3f;
 
+// Lift pad (core Level::lifts), drawn as an ebony-ringed brass inlay on the lower
+// floor with a soft lime glow ring, plus a landing marker + arc on the upper deck.
+constexpr int kLiftArcPoints = 14;
+struct LiftDraw
+{
+	mx::V3 pad;          // pad centre on the floor (level units)
+	float plate_r = 0;   // visual plate radius (level units; larger than the physics radius)
+	float active_r = 0;  // the physics radius (the marked centre)
+	float glow = 0;      // 0..1 glow-ring strength (idle faint, pulse when near, steady when it would fire)
+	float marker = 0;    // 0..1 landing marker + arc visibility (the ball is on the pad)
+	mx::V3 to;           // landing point on the deck top (level units)
+	mx::V3 arc[kLiftArcPoints];
+};
+struct LiftFx
+{
+	std::vector<LiftDraw> pads;
+	// Launch burst at a pad / landing ring at a deck: age s (< 0 = none).
+	mx::V3 burst_pos{0, 0, 0};
+	float burst_age = -1;
+	mx::V3 land_pos{0, 0, 0};
+	float land_age = -1;
+	// Flight streak: the last ball centres, newest first (level units).
+	mx::V3 trail[8];
+	int trail_n = 0;
+};
+
 // Exit socket + feedback state (main.cpp drives it; scene.frag shades it).
 struct ExitFx
 {
@@ -80,10 +106,15 @@ struct FrameInputs
 	float ball_quat[4] = {0, 0, 0, 1};
 	float ball_radius = 0.0045f;         // level units
 	const std::vector<GemDraw> *gems = nullptr;
+	const LiftFx *lifts = nullptr;
 	bool has_exit = false;
 	mx::V3 exit_pos{0, 0, 0};
 	float exit_radius = 0;
 	float floor_z = -0.02f, deck_bottom_z = -0.0045f; // level units
+	// See-through upper deck (docs/app.md "X-ray"): 0 = off, 1 = fully faded. Wood
+	// geometry above deck_bottom_z fades to a translucent layer (depth pre-pass +
+	// blend, nearest surface only); everything else stays opaque.
+	float xray = 0;
 	float time_s = 0;
 	ExitFx exit_fx;
 	// Lid-hit ripple (level units, at the contact point); age < 0 = none.
@@ -146,6 +177,12 @@ struct RenderConfig
 	// the finish layer (+1.0 ms) and self-shadow (+0.65 ms) are options (budget).
 	uint32_t wood = kWoodRelief | kWoodSpecAA | kWoodAniso;
 	float wood_spec = 0.4f;     // key-light specular on the wood base layer x this (head-on lift ~10 %, was ~25 % at 1)
+	// Rustic wood (docs/app.md): strength 0..1 per wood material. 1 = open-grain,
+	// matte, hand-worn: no oil coat, rougher, ~60 % less key specular, deeper relief,
+	// slightly desaturated and warmer, softer edge highlights. 0 = the oiled look.
+	float rustic_oak = 1.0f;    // the walls (oak)
+	float rustic_walnut = 0.0f; // the upper deck play surface (walnut)
+	float rustic_brass = 0.0f;  // the brushed-brass frame and bezel around the board (the outermost surround)
 	float relief_gain = 1.0f;   // relief amplitude x this (1 = the real height range)
 	uint32_t crystal = kCrystalAll; // kCrystal* bits (gems)
 	uint32_t exit = kExitAll;   // kExit* bits
@@ -235,6 +272,8 @@ private:
 	VkPipelineLayout scene_layout_ = VK_NULL_HANDLE, tone_layout_ = VK_NULL_HANDLE;
 	VkPipeline scene_pipe_ = VK_NULL_HANDLE, lid_pipe_ = VK_NULL_HANDLE, cube_pipe_ = VK_NULL_HANDLE,
 	           tone_pipe_ = VK_NULL_HANDLE;
+	// X-ray: level wood with the upper part cut out; its depth pre-pass; its blended colour pass.
+	VkPipeline xray_cut_pipe_ = VK_NULL_HANDLE, xray_depth_pipe_ = VK_NULL_HANDLE, xray_color_pipe_ = VK_NULL_HANDLE;
 	VkDescriptorPool pool_ = VK_NULL_HANDLE;
 	VkDescriptorSet scene_set_ = VK_NULL_HANDLE, tone_set_ = VK_NULL_HANDLE;
 	VkDescriptorSet mat_set_[kMaterialCount] = {};

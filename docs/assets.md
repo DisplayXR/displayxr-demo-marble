@@ -10,7 +10,7 @@ centre, +x right, +y up, +z out of the screen, glass at z = 0.
 |---|---|
 | `levels/first_drop.json` | Board 1, tutorial: the drop and the peek |
 | `levels/second_floor.json` | Board 2: an upper-deck U route, 1.5-ball lanes, 4 gems |
-| `levels/long_way_down.json` | Board 3: open field with trap holes, 1.36-ball lanes, 7 gems |
+| `levels/long_way_down.json` | Board 3: open field with two trap holes and a trap slot, 1.36-ball upper lanes, 7 gems |
 | `assets/textures/<m>_albedo.png` | sRGB base colour. `m` = walnut, oak, brass_floor (1024 px), brass (512 px) |
 | `assets/textures/<m>_normal.png` | Tangent-space normal, **OpenGL convention (+Y / green up)**, linear |
 | `assets/textures/<m>_orm.png` | Linear. R occlusion, G roughness, B metallic. Wood: driven by the height map (oiled open-pore finish, see "Wood relief") |
@@ -22,7 +22,9 @@ centre, +x right, +y up, +z out of the screen, glass at z = 0.
 | `assets/lightmaps/{first_drop,second_floor,long_way_down}.png` | Their baked diffuse lightmaps, 1024 px RGBM (see below) |
 | `assets/concept/first_drop_{hero,player,peek}.png` | 1600x900 Cycles stills of the target look (true displacement, raking light) |
 | `assets/CREDITS.md` | Sources (all Poly Haven, CC0), URLs, what was changed |
-| `tools/check_level.py` | Level validator (stdlib only) |
+| `tools/check_level.py` | Level validator (stdlib only), including the lift-pad checks |
+| `tools/core_check/load_check.cpp` | Loads levels through core's own `load_level`, which has the final say on lift pads (build line in the file header) |
+| `tools/guard_blender.sh` | Memory watchdog for every Blender run (see "Regenerating everything") |
 | `tools/make_textures.py` | Downloads the Poly Haven sources, builds every texture (Pillow + numpy) |
 | `tools/make_env.py` | Builds `studio.hdr` (Blender) |
 | `tools/build_level.py` | Builds the level mesh, lightmap UVs, bakes, exports GLB (Blender) |
@@ -95,7 +97,7 @@ memory), `--no-disp`, `--no-rake`.
 |---|---|---|---|---|
 | first_drop | 4,782 | 2,424 | 5 | 270 KB |
 | second_floor | 8,702 | 4,432 | 15 | 475 KB |
-| long_way_down | 9,950 | 5,048 | 11 | 510 KB |
+| long_way_down | 9,305 | 4,719 | 9 | 486 KB |
 
 All well under the 40k budget. Downward faces that rest on a deck or the floor (wall
 bottoms, slab undersides) are deleted before the lightmap unwrap.
@@ -117,6 +119,10 @@ bottoms, slab undersides) are deleted before the lightmap unwrap.
   right, and an art-directed dim warm panel just under the deck facing the floor (invisible
   to camera and reflections) so the lower deck is never a dark void. Metals are baked as
   diffuse proxies with their albedo so brass surfaces get irradiance too.
+- Per-level extra under-deck fill (`UNDER_FILL` in `build_level.py`, bake and stills only,
+  not part of the level format). It is used once: in long_way_down, a 0.032 W panel over
+  x 22..75 mm, y -34..13 mm, which lifts the right column and the `lw_v2`-`lw_v1` lane.
+  These sit under solid deck, far from any window.
 - 1024 px for a 150 x 68 mm board; 72-85 % of the atlas is covered (islands plus 8 px
   extend-margin dilation). Texels on faces nobody sees (inside the frame overlap, under
   pillars) can be near 0; that is expected.
@@ -280,13 +286,92 @@ Sample `height`, `grain` and `orm` with **linear, non-sRGB** samplers and the sa
   window; exit in the far right window.
 
 ### long_way_down
-- Upper deck right half: an open field with three trap holes on the obvious straight lines
-  between the start and its two gems (a fall forfeits the remaining upper gems: restart).
-  Gaps between traps are about 7-10 mm for the ball centre.
+- Upper deck right half: an open field with three traps on the obvious straight lines
+  between the start and its two gems: round holes T1 and T3, and since 2026-12-13 a
+  22.5 x 16 mm slot in place of the round T2. A fall forfeits the remaining upper gems
+  unless the ball comes back up by a lift pad.
 - Upper deck left half: 12.2 mm = 1.36-ball lanes around a fenced window island, a gem in the
   left column and one on the top lane, drop hole at the top lane's end.
-- Lower deck: a four-baffle serpentine; one peek gem, a lure gem visible through a trap hole,
-  and a gem under another trap hole; exit under the left window. 7 gems in total.
+- Lower deck: a four-baffle serpentine; one peek gem, a lure gem visible through the trap
+  slot, and a gem under trap T1; exit under the left window. 7 gems in total. Since
+  2026-12-13 the four hidden turns (all but the one over `lw_v3`, which is under window H5)
+  are 18 mm (2 ball diameters) wide.
+
+## Lift pads (`lifts`)
+
+A lift pad throws the ball from the lower floor back up through a window onto the upper
+deck. Every pad sits under an existing window. The app draws the pads.
+
+| Level | id | Pad centre (mm) | Pad radius | Lands at (mm) | Purpose |
+|---|---|---|---|---|---|
+| first_drop | `lift_lid` | (-24, -22.5), bottom lane under window H1 | 2 mm | (2, -20) on the lid | Teaches the mechanic. It sits on the bottom lane, which the ball crosses right after the drop. It lands on the lid (the upper deck right of the column wall), from which every window drops back to the lower deck. Nothing in first_drop can be lost, so this pad is only a teaching loop. |
+| second_floor | `lift_lane` | (-29, -1), lane under window H2 | 2.5 mm | (-20, -27) in the upper bottom lane, over the `uw_south` wall | Replays the upper U route. Nobody can get stranded in second_floor: the upper route is forced and fenced off from the windows, so this pad is a replay loop only. It lands across the 13.5 mm lane, so the ball meets the frame 2 mm after landing (the validator warns; it is a soft wall hit). |
+| long_way_down | `lift_home` | (-23, -4), lane between `lw_v4` and `lw_v3` under window H5 | 4 mm | (21, 7.5) in the upper right field, the start region, over the `uw_field` wall | Recovery. A ball that falls through a trap hole (T1, T2, T3) loses the upper gems it has not collected yet. From anywhere on the lower deck it can roll to this pad and be thrown back to the start region, where every gem can still be collected. It lands next to `g_field`. |
+| long_way_down | `lift_slot` | (30.5, -8), lane between `lw_v2` and `lw_v1` under the trap slot | 2 mm | (54, -8) in the upper right field | Recovery on the right side itself: a ball that falls through the slot lands on this pad's lane and can go straight back up. |
+
+Why pads are where they are:
+- The flight drifts toward `to` while the ball rises through the deck, by about 6 mm on a
+  26 mm hop. The hole must clear the whole pad disc along that drift, plus the ball radius,
+  plus 1 mm.
+- So pads fit only under the large rectangular windows, with the window long toward `to`,
+  and with small pad radii (2-4 mm).
+- The 12-13 mm round trap holes cannot host a pad. The smallest round hole that can host a
+  2 mm pad is about 10.4 mm radius (21 mm across) at the current apex (ball top 5.5 mm under
+  the lid), and 9.8 mm with the apex raised to 1 mm under the lid. The trap holes are
+  6-6.5 mm, so raising the apex does not make the difference.
+- Every pad passes check_level.py and the core's `load_level` with its centre moved 0.5 mm
+  in each direction, and with `to` moved 0.5 mm in each direction.
+- long_way_down's trap slot is 16 mm wide so that it can hold `lift_slot`. At the first
+  width, 13 mm, the clearance left room for a pad of at most 1 mm radius, with no tolerance.
+- `to` needs a 13 mm clear strip (ball radius + 2 mm on each side). second_floor's island
+  has no such strip next to any window: every gap between its windows is 7-8 mm. So its pad
+  throws the ball over the island wall into the upper U route.
+
+## long_way_down: the lower right (fixed 2026-12-13)
+
+David could not see the lower deck's right side and found the board "almost impossible to
+clear". The cause: everything east of x = 2.5 mm sat under solid deck, visible only through
+three 12-13 mm trap holes. Its turns were the narrowest on the lower deck (12.2-12.8 mm,
+1.4 ball diameters), and its floor was about 2.5 times darker than under the windows.
+
+Changed:
+1. **Hidden gaps widened to 18 mm (2 diameters):**
+   - `lw_north` now ends at x = 57 mm (was 62.8);
+   - `lw_v1` now ends at y = -5 mm (was 0.8);
+   - `lw_v2` now starts at y = -16 mm (was -21.2);
+   - `lw_v4` now starts at y = -16 mm (was -21.2).
+2. **Trap T2 is a slot:** the round hole r 6.5 mm at (36, -8) became a rect, x 21.5..44,
+   y -16..0 mm (22.5 x 16 mm).
+   - It is shorter than the 26 mm first proposed, so it does not reach over the `lw_v1`
+     wall top, where a falling ball had nowhere free to land.
+   - It is 16 mm wide rather than 13 mm so that lift pad `lift_slot` fits under it.
+   - It lies over the `lw_v2`-`lw_v1` lane and shows `g_lure`.
+   - What is left beside it on the upper field, as free width for the ball's centre:
+     - 3.5 mm between the slot and trap T3 (5 mm with the 13 mm slot), at y -20..-16.5;
+     - 6.5 mm on its west side, x 14.5..21;
+     - 29 mm on its north side, y 0..29.
+
+     It is not an unavoidable trap. The route from `g_corner` west to the bottom lane can
+     thread between T3 and the slot, or go round the north side and down the west side.
+3. **Under-deck fill over the dark right side** (see Lightmap).
+4. **`lift_home` moved** to clear the slot (pad (-23, -4), landing (21, 7.5)), and
+   **`lift_slot` added** under the slot.
+
+Measured:
+
+| | Before | After |
+|---|---|---|
+| Narrowest hidden gap on the lower deck | 12.2 mm | 18 mm (the 12.2 mm gap over `lw_v3` remains, half under window H5) |
+| Lower floor visible straight on (eye 0.35 m, centred), whole board | 17.6 % | 19.9 % |
+| Lower floor visible straight on, right of x = 2.5 mm | 9.0 % | 13.9 % |
+| Median floor light, right column (x 50..72) | 0.97 | 1.71 |
+| Median floor light, `lw_v2`-`lw_v1` lane (x 23..42) | 1.33 | 1.66 |
+| Median floor light, under window H5 | 2.46 | 2.45 |
+
+Still narrow, and not changed:
+- The upper 12.2 mm lanes, which are by design and limit the route at 1.32 diameters.
+- On the lower left, the gap over `lw_v3`, which is half under window H5.
+- The exit lane (median light 1.23) and the lower top lane (0.95) are dim too.
 
 ## Validator (`tools/check_level.py`)
 
@@ -297,6 +382,14 @@ with drops through holes. Drops are one-way, so it finds the best chain of regio
 collects every gem and ends at the exit, reports regions off that route (traps), and
 binary-searches the widest ball that still solves the level to report the narrowest required
 passage (warning below `--min-corridor`, default 1.6 diameters). `--map` prints a 2 mm/char
-ASCII map of each level. Limitations: it treats the ball as a point-supported disc (it falls
+ASCII map of each level.
+
+Lift pads get the same checks as core's `load_level`: the arc from the pad centre and from
+8 points on the pad edge, with the ball's centre peaking at lid_z - 2r - 1 mm, keeps 1 mm
+from every solid and hole rim. The validator also reports the hop, the launch speed and the
+clear run-out after landing, and how many reachable regions can get back to the start
+region with and without the pads. Lifts never count toward solvability. Its arc model is a
+mirror of the core's: when they disagree, the core is right, so also run
+`tools/core_check/load_check.cpp` on edited levels. Limitations: it treats the ball as a point-supported disc (it falls
 when its centre is over a hole), ignores momentum (no jumps, no rolling over small holes at
 speed), and assumes everything in a connected region can be collected before dropping.

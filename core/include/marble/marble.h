@@ -49,6 +49,17 @@ struct Exit {
     float radius;
 };
 
+// Lift pad (optional `lifts` in the level): a disc on the lower floor under a hole. A board-normal
+// jolt while the ball rests on it launches the ball on a ballistic arc that lands on a deck at `to`.
+struct Lift {
+    std::string id;
+    Vec2 pos;                 // pad centre on the floor (z = Level::floor_z())
+    float radius;             // the ball's centre must be within this distance of `pos`
+    Vec2 to;                  // landing point (x, y) on a deck top
+    float to_z;               // z of that deck top (resolved by load_level)
+    int to_solid;             // index into Level::solids() of the landing solid
+};
+
 const char *to_string(SolidKind k);   // "deck", "wall", "floor", "frame"
 const char *to_string(Material m);    // "walnut", "oak", "brass", "brass_floor"
 
@@ -67,6 +78,7 @@ public:
     const std::vector<Hole> &holes() const { return holes_; }
     const std::vector<Gem> &gems() const { return gems_; }
     const Exit &exit() const { return exit_; }
+    const std::vector<Lift> &lifts() const { return lifts_; }
     bool has_exit() const { return has_exit_; }
     bool valid() const { return valid_; }
 
@@ -81,6 +93,7 @@ private:
     Exit exit_{{0, 0, 0}, 0};
     bool has_exit_ = false;
     bool valid_ = false;
+    std::vector<Lift> lifts_;
 };
 
 // Parses and validates a level JSON document. On failure returns false, leaves `out`
@@ -98,19 +111,20 @@ struct Input {
     Vec3 linear_accel;   // m/s^2, same frame, device acceleration without gravity
 };
 
-enum class EventType { WallHit, FloorHit, LidHit, Drop, Land, GemCollected, ExitReached, RollTick };
+enum class EventType { WallHit, FloorHit, LidHit, Drop, Land, GemCollected, ExitReached, RollTick, LiftLaunch };
 
 // Event::id meaning per type:
 //   WallHit / FloorHit / LidHit / Land / RollTick: index into Level::solids() of the surface,
 //       or kIdFrameWall / kIdFloor / kIdLid for the implied frame walls, lower floor and lid.
 //   Drop: index into Level::holes(), or -1 if the ball rolled off a deck's edge rather than a hole.
-//   GemCollected: index into Level::gems().   ExitReached: 0.
+//   GemCollected: index into Level::gems().   ExitReached: 0.   LiftLaunch: index into Level::lifts().
 // Classification: LidHit = the lid; FloorHit = an up-facing surface (normal z > 0.7); WallHit =
 //   everything else (walls, frame, hole walls, a deck's underside). The first impact on an
 //   up-facing surface after a Drop is reported as Land INSTEAD of FloorHit.
 // Event::impulse: hits and Land = normal impulse in N*s (ball mass ~3 g, so a hard hit is ~0.005);
-//   RollTick = current speed in m/s; Drop / GemCollected / ExitReached = ball speed in m/s.
-// Event::pos: contact point for hits and Land; ball centre otherwise.
+//   RollTick = current speed in m/s; Drop / GemCollected / ExitReached = ball speed in m/s;
+//   LiftLaunch = launch speed in m/s.
+// Event::pos: contact point for hits and Land; pad centre (on the floor) for LiftLaunch; ball centre otherwise.
 struct Event { EventType type; Vec3 pos; float impulse; int id; };
 
 constexpr int kIdFrameWall = -1;
@@ -163,6 +177,13 @@ struct Tuning {
     float hit_event_min_speed = 0.03f;   // m/s: slower impacts emit no hit event
     float roll_tick_distance = 0.003f;   // m rolled per RollTick
     float land_min_rise = 0.002f;        // m: a flight that rose at least this high ends in Land, not FloorHit
+
+    // lift pads (appended 2026-12-13). load_level validates arcs with these DEFAULTS.
+    float lift_trigger_g = 0.8f;         // |board-normal linear_accel| that fires a pad, in units of `gravity`
+    float lift_lid_margin = 0.001f;      // m: arc apex (ball centre) <= lid_z - ball diameter - this
+    float lift_clearance = 0.001f;       // m: the arc keeps this clear of hole rims and walls (load check)
+    float lift_landing_margin = 0.002f;  // m: `to` is at least ball radius + this from a hole or edge (load check)
+    float lift_max_speed = 0.15f;        // m/s: the ball must be (nearly) at rest on the pad
     float max_frame_dt = 0.1f;           // s: step() clamps larger dt (no spiral of death)
 };
 
@@ -196,6 +217,8 @@ public:
     float effective_tilt_deg() const;                   // angle of effective gravity from -z
     bool true_gravity_mode() const { return true_gravity_; }
     size_t pending_events() const { return events_.size(); }
+    bool lift_armed(size_t lift_index) const { return lift_index < lift_armed_.size() && lift_armed_[lift_index]; }
+    bool lift_in_flight() const { return lift_flight_; }   // launched, not yet landed (jolts ignored)
 
     // Test/debug hook: place the ball (centre) with a velocity; resets interpolation.
     void set_ball_state(const Vec3 &center, const Vec3 &velocity);
@@ -235,6 +258,9 @@ private:
     double leave_z_ = 0, flight_max_ = 0;
     Vec3 acc_frame_prev_{0, 0, -9.81f};   // total acceleration of the previous frame's input
     double sub_acc_[3] = {0, 0, -9.81};   // acceleration used by the current substep
+    std::vector<uint8_t> lift_armed_;
+    bool lift_flight_ = false, lift_airborne_ = false;
+    void check_lifts(const Input &in);
 
     // tilt model
     bool tared_ = false;
