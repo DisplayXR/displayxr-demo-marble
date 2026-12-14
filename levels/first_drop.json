@@ -1,0 +1,29 @@
+{
+  "name": "First Drop",
+  "interior": { "width": 0.150, "height": 0.068 },
+  "floor_z": -0.020,
+  "lid_z": 0.025,
+  "ball": { "radius": 0.0045, "start": [-0.0625, 0.0240, -0.0005] },
+  "solids": [
+    { "id": "deck0", "kind": "deck", "material": "walnut",
+      "min": [-0.075, -0.034, -0.0045], "max": [0.075, 0.034, -0.0005] },
+    { "id": "uw_column", "kind": "wall", "material": "oak",
+      "min": [-0.0500, -0.034, -0.0005], "max": [-0.0465, 0.034, 0.0045] },
+    { "id": "lw_south", "kind": "wall", "material": "oak",
+      "min": [-0.075, -0.0145, -0.020], "max": [0.052, -0.0110, -0.012] },
+    { "id": "lw_north", "kind": "wall", "material": "oak",
+      "min": [-0.052, 0.0090, -0.020], "max": [0.075, 0.0125, -0.012] }
+  ],
+  "holes": [
+    { "solid": "deck0", "shape": "circle", "center": [-0.0625, -0.0240], "radius": 0.0065 },
+    { "solid": "deck0", "shape": "rect", "min": [-0.0380, -0.0300], "max": [-0.0080, 0.0040] },
+    { "solid": "deck0", "shape": "rect", "min": [0.0040, -0.0040], "max": [0.0400, 0.0260] },
+    { "solid": "deck0", "shape": "rect", "min": [0.0500, 0.0120], "max": [0.0700, 0.0300] },
+    { "solid": "deck0", "shape": "rect", "min": [0.0500, -0.0300], "max": [0.0700, -0.0160] }
+  ],
+  "gems": [
+    { "id": "g_upper", "pos": [-0.0625, 0.0020, 0.0030], "radius": 0.003 },
+    { "id": "g_peek", "pos": [0.0220, 0.0285, -0.0165], "radius": 0.003 }
+  ],
+  "exit": { "pos": [0.0620, 0.0210, -0.020], "radius": 0.006 }
+}

@@ -1,0 +1,15 @@
+{
+  "_comment": "Provenance for the vendored OpenXR headers. Each pin is a displayxr-runtime commit at which that header is byte-identical to our copy. scripts/check_vendored_headers.py verifies it against a local runtime clone. Never edit a vendored header in place; re-copy and re-pin.",
+  "source_repo": "DisplayXR/displayxr-runtime",
+  "source_path": "src/external/openxr_includes/openxr/",
+  "vendor_dir": "openxr_includes/openxr",
+  "pins": {
+    "XR_DXR_android_surface_binding.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "XR_DXR_display_info.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "XR_DXR_view_rig.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "openxr.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "openxr_loader_negotiation.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "openxr_platform.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "openxr_platform_defines.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160"
+  }
+}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    SPDX-License-Identifier: Apache-2.0
+    Android Game Mode (API 33+): the app supports the performance and battery
+    modes, so a device or user that selects one can apply its governor policy.
+    The app never switches the mode itself. Downscaling and FPS overrides stay
+    OFF: the lenticular weave needs the surface at 1:1 native pixels and the
+    runtime owns pacing, so a platform resize or rate cap would break the 3D.
+-->
+<game-mode-config xmlns:android="http://schemas.android.com/apk/res/android"
+    android:supportsPerformanceGameMode="true"
+    android:supportsBatteryGameMode="true"
+    android:allowGameAngleDriver="false"
+    android:allowGameDownscaling="false"
+    android:allowGameFpsOverride="false" />

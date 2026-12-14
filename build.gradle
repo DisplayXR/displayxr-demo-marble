@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Root Gradle build. Versions track displayxr-runtime's root build.gradle and the
+// other demo repos, so every DisplayXR Android app uses the same NDK / SDK / Kotlin.
+
+plugins {
+    id 'com.android.application' version '8.6.0' apply false
+    id 'org.jetbrains.kotlin.android' version '2.0.0' apply false
+}
+
+ext {
+    kotlinVersion = '2.0.0'
+
+    buildToolsVersion = '34.0.0'
+    cmake_version = '3.22.1'
+    ndk_version = '26.3.11579264'
+
+    // Match displayxr-runtime: compile against 35, target 31, min 29.
+    sharedCompileSdk = 35
+    sharedTargetSdk = 31
+    sharedMinSdk = 29
+}

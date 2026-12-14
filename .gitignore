@@ -1,0 +1,18 @@
+# Android / Gradle (android workstream)
+.gradle/
+local.properties
+/build/
+android/build/
+android/.cxx/
+android/libs/
+*.apk
+*.aab
+*.jks
+*.keystore
+.idea/
+*.iml
+.DS_Store
+
+# Blender intermediates
+tools/.blend/
+.kotlin/

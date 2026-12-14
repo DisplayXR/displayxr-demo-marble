@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Gradle settings for DisplayXR Marble. The only Gradle project is the Android
+// app in android/; it builds core/ (owned by the core workstream) as a static
+// library through CMake add_subdirectory (see android/src/main/cpp/CMakeLists.txt).
+
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'displayxr-demo-marble'
+
+include ':android'
+project(':android').projectDir = new File(rootDir, 'android')
