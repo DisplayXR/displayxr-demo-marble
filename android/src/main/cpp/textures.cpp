@@ -133,7 +133,7 @@ load_material_images(MaterialImages &out)
 	jobs.push_back({"assets/textures/ball_scuff.png", &out.ball_scuff});
 
 	// A handful of decoder threads (PNG decode is the load-time cost).
-	const size_t kThreads = 4;
+	static constexpr size_t kThreads = 4; // static: usable in the lambda without a capture (MSVC needs it)
 	std::vector<std::thread> pool;
 	for (size_t t = 0; t < kThreads; ++t) {
 		pool.emplace_back([&jobs, t]() {
