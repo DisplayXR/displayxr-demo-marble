@@ -152,6 +152,9 @@ struct Tuning {
     float recentre_max_tilt_deg = 6.0f;  // re-centre only while effective tilt is below this
     float retare_tilt_deg = 25.0f;       // tared mode: a tilt from the level pose above this (past saturation)...
     float retare_s = 2.0f;               // ...held this long takes the current pose as level (0 = never)
+    float steady_retare_deg = 12.0f;     // a pose this far from level, in either mode...
+    float steady_window_deg = 3.0f;      // ...held still within this angle...
+    float steady_retare_s = 1.5f;        // ...for this long becomes the level pose (0 = never)
     float rest_speed = 0.004f;           // m/s: ball counts as resting below this speed...
     float rest_time_s = 0.5f;            // ...on a surface for this long
 
@@ -277,6 +280,8 @@ private:
     bool true_gravity_ = false;
     float tare_pitch_ = 0, tare_roll_ = 0;   // radians: the device pose that reads as "level"
     float exit_timer_ = 0;
+    Vec3 steady_anchor_{0, 0, -1};
+    float steady_timer_ = 0;
     bool filt_init_ = false;
     Vec3 g_filt_{0, 0, -9.81f}, g_raw_prev_{0, 0, -9.81f};
     float g_dfilt_ = 0;               // filtered |d gravity / dt|

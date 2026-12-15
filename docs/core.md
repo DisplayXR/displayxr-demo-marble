@@ -198,6 +198,7 @@ The input is the raw `gravity` and `linear_accel`, already rotated into the cont
 | `recentre_tau_s` | 10 | Time constant of the tare re-centre |
 | `recentre_max_tilt_deg` | 6 | Re-centre only below this effective tilt |
 | `retare_tilt_deg`, `retare_s` | 25, 2 | In tared mode, holding a tilt this far from the level pose (past saturation, where more tilt changes nothing) for this long takes the held pose as level. Covers a game started at a steep pose and then laid flat |
+| `steady_retare_deg`, `steady_window_deg`, `steady_retare_s` | 12, 3, 1.5 | In either mode, a pose more than 12 degrees from level that is held still (within 3 degrees) for 1.5 s becomes the level pose. Covers a flat start followed by picking the device up. Steering tilts stay below this or keep moving |
 | `rest_speed`, `rest_time_s` | 0.004, 0.5 | What counts as "the ball rests" for the re-centre |
 | `filter_min_cutoff_hz`, `filter_beta`, `filter_dcutoff_hz` | 1.5, 0.5, 1.0 | One-Euro gravity filter |
 | `accel_gain` | 1.0 | **Jolt gain.** 1.0 is real physics; above 1 exaggerates hops and skids. The hop height grows faster than the gain (see below). |

@@ -193,6 +193,24 @@ void Sim::update_input(const Input &in, float dt) {
     D3 v = virtual_dir();
     double theta = std::acos(std::clamp(-v.z, -1.0, 1.0));
 
+    // A pose held still well away from level is how the player is holding the device, not a
+    // steering tilt (a steady 12 degrees crosses the whole board in under half a second): make it level.
+    // Covers a flat start followed by picking the device up.
+    if (dt > 0 && T.steady_retare_s > 0) {
+        double moved = std::acos(std::clamp(geom::dot(dir, D3(steady_anchor_)), -1.0, 1.0));
+        if (deg(moved) > T.steady_window_deg) {
+            steady_anchor_ = dir.f();
+            steady_timer_ = 0;
+        } else {
+            steady_timer_ += dt;
+        }
+        if (deg(theta) > T.steady_retare_deg && steady_timer_ >= T.steady_retare_s) {
+            do_tare(g_filt_);
+            v = virtual_dir();
+            theta = std::acos(std::clamp(-v.z, -1.0, 1.0));
+        }
+    }
+
     // Held far past saturation (for example the game started at a steep pose and the device was
     // then laid flat): more tilt changes nothing there, so take the held pose as level.
     if (!true_gravity_ && dt > 0 && T.retare_s > 0) {

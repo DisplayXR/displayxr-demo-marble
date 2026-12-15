@@ -136,6 +136,32 @@ void test_retare_after_steep_start() {
     CHECK(std::fabs(g.x) < 0.5f, "a 1.5 s steep tilt must not re-tare, g_eff.x %.2f", g.x);
 }
 
+// Flat start on a table (true gravity), then picked up and held at a normal viewing angle:
+// the held pose must become level (phone report, 2026-12-14).
+void test_retare_after_pick_up() {
+    Sim s(load_or_die(kLevel));
+    s.recalibrate(flat().gravity);
+    CHECK(s.true_gravity_mode(), "flat start uses true gravity");
+    run(s, tilted_x(22), 1.0);
+    Vec3 g = s.effective_gravity();
+    CHECK(g.x > 2.0f, "1 s after pick-up the board still reads tilted, g_eff.x %.2f", g.x);
+    run(s, tilted_x(22), 1.5);
+    g = s.effective_gravity();
+    CHECK(std::fabs(g.x) < 0.1f, "held 2.5 s at 22 degrees: that pose is level, g_eff.x %.2f", g.x);
+    run(s, tilted_x(27), 0.5);
+    g = s.effective_gravity();
+    CHECK(g.x > 0.5f, "5 degrees more rolls the ball, g_eff.x %.2f", g.x);
+    // Steering: tilts under 12 degrees held still, and larger tilts that keep moving, do not re-level.
+    Sim b(load_or_die(kLevel));
+    b.recalibrate(flat().gravity);
+    run(b, tilted_x(9), 4.0);
+    g = b.effective_gravity();
+    CHECK(g.x > 1.2f, "a held 9 degree steering tilt must persist, g_eff.x %.2f", g.x);
+    for (int i = 0; i < 8; ++i) { run(b, tilted_x(14), 0.5); run(b, tilted_x(20), 0.5); }
+    g = b.effective_gravity();
+    CHECK(g.x > 2.0f, "a moving 14 to 20 degree tilt must not re-level, g_eff.x %.2f", g.x);
+}
+
 void test_slope_acceleration() {
     for (double deg : {5.0, 10.0}) {
         Sim s(load_or_die(kLevel));
@@ -1153,6 +1179,7 @@ int main() {
     T tests[] = {
         {"slope acceleration = 5/7 g sin(theta)", test_slope_acceleration},
         {"tilt: level pose follows after a steep start", test_retare_after_steep_start},
+        {"tilt: level pose follows after a pick-up", test_retare_after_pick_up},
         {"rest on level deck, 10 s, zero drift", test_rest_on_level_deck},
         {"no tunnelling through a 3 mm wall", test_no_tunnelling},
         {"falls through a hole larger than the ball (Drop, Land)", test_fall_through_big_hole},
