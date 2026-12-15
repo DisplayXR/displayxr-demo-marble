@@ -1,0 +1,13 @@
+DXR Marble
+Copyright (c) 2026 The DisplayXR Project and its contributors
+
+This product includes software developed by the DisplayXR project contributors.
+It is licensed under the Apache License, Version 2.0; see the LICENSE file for
+the full text.
+
+This repository also vendors OpenXR headers under openxr_includes/ that are
+copied verbatim from DisplayXR/displayxr-runtime and keep their own licenses;
+see each file's SPDX-License-Identifier.
+
+The wood, metal and environment textures derive from Poly Haven assets (CC0
+1.0); see assets/CREDITS.md.

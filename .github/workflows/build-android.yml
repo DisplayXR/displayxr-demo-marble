@@ -4,15 +4,14 @@ name: Build Android
 # RELEASE-SIGNED APK and attaches it to the GitHub Release as DisplayXRMarble-X.Y.Z.apk,
 # the name displayxr-installer's build-android-bundle.yml globs for.
 #
-# Runs ONLY on v* tags and manual dispatch, not on every push or PR: this repo is
-# private, so Actions minutes here are metered against the org's shared allowance.
-# Add `pull_request` / `push: branches: [main]` back if the repo goes public.
+# Pull requests and manual dispatch build the same APK for validation, without the attach.
 #
 # Signing is driven entirely by repo secrets (no keystore in the repo):
 #   ANDROID_KEYSTORE_BASE64  ANDROID_KEYSTORE_PASSWORD  ANDROID_KEY_ALIAS  ANDROID_KEY_PASSWORD
 # With those unset the build produces an UNSIGNED release APK and skips the attach.
 
 on:
+  pull_request: {}
   push:
     tags:
       - 'v*'

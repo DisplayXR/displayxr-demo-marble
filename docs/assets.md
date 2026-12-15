@@ -348,7 +348,7 @@ Why pads are where they are:
 
 ## long_way_down: the lower right (fixed 2026-12-13)
 
-David could not see the lower deck's right side and found the board "almost impossible to
+A playtest could not see the lower deck's right side and found the board "almost impossible to
 clear". The cause: everything east of x = 2.5 mm sat under solid deck, visible only through
 three 12-13 mm trap holes. Its turns were the narrowest on the lower deck (12.2-12.8 mm,
 1.4 ball diameters), and its floor was about 2.5 times darker than under the windows.

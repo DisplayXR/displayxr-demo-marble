@@ -86,18 +86,14 @@ Lint before calling the app done:
 one INV-9.1 warning is about desktop workspace manifests and does not apply to the
 Android leg).
 
-## Device testing (shared Leia devices)
+## Device testing
 
-- Take the pad lock first (`displayxr-installer/android-bundle/scripts/pad-lock.sh take
-  <handle> "<what, how long>"`, with `ANDROID_SERIAL`/`PAD_SERIAL` set to the device),
-  read it back, release it when done. If it is held, do not wait long and never force it.
-- Always `adb -s <serial>`, never bare `adb`. Tablet NP02J = `327343950099`.
+- Name the device: `adb -s <serial>`, never bare `adb`. If devices are shared, reserve one first.
 - Install only this app. Never reinstall or restart the DisplayXR runtime or vendor
   services, never change device settings (rotation included).
-- Capture logcat to a file, kill that logcat by PID afterwards, force-stop the app.
+- Capture logcat to a file, stop that logcat afterwards, force-stop the app.
 - To exercise level switching without playing: `am start -n
   com.displayxr.demo.marble/.MainActivity --ef autowin_s 7` (and `--ei level N`).
-- Device lock comments: give a realistic duration and refresh the lock if you run over.
 - What a log proves: bring-up, rendering mode, frame rate, sensor rates, tracking state.
   What it cannot: whether the 3D looks right or the tilt feels right. A person has to
   look, with a tracked face (an untracked panel shows the nominal viewer only).

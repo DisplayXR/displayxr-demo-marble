@@ -5,6 +5,12 @@ ball rolls through a walnut-and-brass box that sits behind the screen; tilting t
 device moves the ball, and head tracking lets you look around the box and under its
 overhangs.
 
+## Install
+
+Download `DisplayXRMarble-X.Y.Z.apk` from the
+[latest release](https://github.com/DisplayXR/displayxr-demo-marble/releases/latest) and
+install it on a device that has the DisplayXR runtime.
+
 ## Build
 
 ```bash
@@ -17,9 +23,14 @@ Requirements: JDK 17+, Android SDK with NDK 26.3.11579264 and CMake 3.22.1,
 
 ## Play
 
-Tilt the device to roll the ball. Collect the gems, then reach the exit on the lower
-floor; the next level follows after a short pause (three levels, looping). Double tap
-to take the current pose as level; tap with three fingers to restart the level.
+- Tilt the device to roll the ball. Collect the gems, then reach the exit on the lower
+  floor; the next level follows after a short pause (three levels, looping).
+- To get back to the upper deck, park the ball on a glowing pad and jolt the device.
+- Hold one finger still to see through the upper deck.
+- Hold the device still at a new angle for a moment, or double tap, to make that pose level.
+- Tap with three fingers to restart the level.
+- Tap with four fingers to switch to touch tilt: drag to tilt the board, add a second
+  finger to thump the ball. The same tap switches back.
 
 ## Layout
 
@@ -27,3 +38,7 @@ to take the current pose as level; tap with three fingers to restart the level.
 - `android/`: the Android app and Vulkan renderer.
 - `levels/`, `assets/`: level files and art.
 - `docs/`: the shared contract and per-component notes.
+
+## License
+
+Apache License 2.0; see `LICENSE` and `NOTICE`. Texture sources are in `assets/CREDITS.md`.
