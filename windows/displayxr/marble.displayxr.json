@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "DXR Marble",
+  "id": "dxr-marble",
+  "type": "3d",
+  "category": "game",
+  "display_mode": "auto",
+  "description": "A two-deck tilt labyrinth: steer a chrome ball through a brass-framed box behind the screen. Mouse tilts the board, left click thumps, right button sees through the upper deck.",
+  "icon": "icon.png",
+  "icon_3d": "icon_sbs.png",
+  "icon_3d_layout": "sbs-lr"
+}
