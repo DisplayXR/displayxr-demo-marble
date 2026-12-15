@@ -16,3 +16,7 @@ android/libs/
 # Blender intermediates
 tools/.blend/
 .kotlin/
+
+# Windows build trees
+windows/build/
+core/build-msvc/

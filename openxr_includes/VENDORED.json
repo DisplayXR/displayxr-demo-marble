@@ -7,6 +7,7 @@
     "XR_DXR_android_surface_binding.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
     "XR_DXR_display_info.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
     "XR_DXR_view_rig.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
+    "XR_DXR_win32_window_binding.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
     "openxr.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
     "openxr_loader_negotiation.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
     "openxr_platform.h": "3a27d7e36cafe957a38b67f4be1ae940c6b7c160",
