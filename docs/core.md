@@ -197,6 +197,7 @@ The input is the raw `gravity` and `linear_accel`, already rotated into the cont
 | `true_gravity_exit_deg`, `true_gravity_exit_s` | 30, 2 | Leave true-gravity mode (re-tare) after holding a tilt this steep for this long |
 | `recentre_tau_s` | 10 | Time constant of the tare re-centre |
 | `recentre_max_tilt_deg` | 6 | Re-centre only below this effective tilt |
+| `retare_tilt_deg`, `retare_s` | 25, 2 | In tared mode, holding a tilt this far from the level pose (past saturation, where more tilt changes nothing) for this long takes the held pose as level. Covers a game started at a steep pose and then laid flat |
 | `rest_speed`, `rest_time_s` | 0.004, 0.5 | What counts as "the ball rests" for the re-centre |
 | `filter_min_cutoff_hz`, `filter_beta`, `filter_dcutoff_hz` | 1.5, 0.5, 1.0 | One-Euro gravity filter |
 | `accel_gain` | 1.0 | **Jolt gain.** 1.0 is real physics; above 1 exaggerates hops and skids. The hop height grows faster than the gain (see below). |

@@ -150,6 +150,8 @@ struct Tuning {
     float true_gravity_exit_s = 2.0f;    // ...held this long re-tares at the new pose
     float recentre_tau_s = 10.0f;        // time constant of the slow tare re-centre
     float recentre_max_tilt_deg = 6.0f;  // re-centre only while effective tilt is below this
+    float retare_tilt_deg = 25.0f;       // tared mode: a tilt from the level pose above this (past saturation)...
+    float retare_s = 2.0f;               // ...held this long takes the current pose as level (0 = never)
     float rest_speed = 0.004f;           // m/s: ball counts as resting below this speed...
     float rest_time_s = 0.5f;            // ...on a surface for this long
 

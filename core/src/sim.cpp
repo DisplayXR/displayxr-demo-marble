@@ -193,6 +193,21 @@ void Sim::update_input(const Input &in, float dt) {
     D3 v = virtual_dir();
     double theta = std::acos(std::clamp(-v.z, -1.0, 1.0));
 
+    // Held far past saturation (for example the game started at a steep pose and the device was
+    // then laid flat): more tilt changes nothing there, so take the held pose as level.
+    if (!true_gravity_ && dt > 0 && T.retare_s > 0) {
+        if (deg(theta) > T.retare_tilt_deg) {
+            exit_timer_ += dt;
+            if (exit_timer_ >= T.retare_s) {
+                do_tare(g_filt_);
+                v = virtual_dir();
+                theta = std::acos(std::clamp(-v.z, -1.0, 1.0));
+            }
+        } else {
+            exit_timer_ = 0;
+        }
+    }
+
     // Slow re-centre of the tare while the ball rests and the tilt is small.
     if (!true_gravity_ && dt > 0 && rest_timer_ >= T.rest_time_s && deg(theta) < T.recentre_max_tilt_deg &&
         T.recentre_tau_s > 0) {

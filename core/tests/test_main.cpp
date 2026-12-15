@@ -109,6 +109,33 @@ float len(Vec3 v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 
 // ---------------------------------------------------------------------------
 
+// A game started while the device is held steeply, then laid flat: the level pose must follow
+// within a few seconds, or the board stays pinned at the saturation tilt (seen on a phone, 2026-12-14).
+void test_retare_after_steep_start() {
+    Sim s(load_or_die(kLevel));
+    s.recalibrate(tilted_x(34).gravity);
+    CHECK(!s.true_gravity_mode(), "a 34 degree start should tare, not use true gravity");
+    run(s, tilted_x(34), 1.0);
+    Vec3 g = s.effective_gravity();
+    CHECK(std::fabs(g.x) < 0.3f, "tared pose should read level, g_eff.x %.2f", g.x);
+    run(s, flat(), 1.0);
+    g = s.effective_gravity();
+    CHECK(std::fabs(g.x) > 2.0f, "1 s after laying flat the old level pose still holds, g_eff.x %.2f", g.x);
+    run(s, flat(), 2.0);
+    g = s.effective_gravity();
+    CHECK(std::fabs(g.x) < 0.1f && std::fabs(g.y) < 0.1f, "3 s flat: level pose follows, g_eff (%.2f, %.2f)", g.x, g.y);
+    run(s, tilted_x(5), 1.0);
+    g = s.effective_gravity();
+    CHECK(g.x > 0.5f, "a 5 degree tilt from flat moves the ball again, g_eff.x %.2f", g.x);
+    // A brief steep tilt (under retare_s) must not move the level pose.
+    Sim b(load_or_die(kLevel));
+    b.recalibrate(tilted_x(20).gravity);
+    run(b, tilted_x(50), 1.5);
+    run(b, tilted_x(20), 1.0);
+    g = b.effective_gravity();
+    CHECK(std::fabs(g.x) < 0.5f, "a 1.5 s steep tilt must not re-tare, g_eff.x %.2f", g.x);
+}
+
 void test_slope_acceleration() {
     for (double deg : {5.0, 10.0}) {
         Sim s(load_or_die(kLevel));
@@ -1125,6 +1152,7 @@ int main() {
     struct T { const char *name; void (*fn)(); };
     T tests[] = {
         {"slope acceleration = 5/7 g sin(theta)", test_slope_acceleration},
+        {"tilt: level pose follows after a steep start", test_retare_after_steep_start},
         {"rest on level deck, 10 s, zero drift", test_rest_on_level_deck},
         {"no tunnelling through a 3 mm wall", test_no_tunnelling},
         {"falls through a hole larger than the ball (Drop, Land)", test_fall_through_big_hole},
