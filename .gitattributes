@@ -1,0 +1,2 @@
+# Vendored headers are compared byte for byte with their runtime pin: never convert line endings.
+openxr_includes/** -text

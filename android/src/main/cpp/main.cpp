@@ -796,6 +796,11 @@ apply_level(std::unique_ptr<LoadedLevel> L)
 	g_level_stem = L->stem;
 	g_level = L->level;
 	g_sim.reset(new marble::Sim(g_level));
+	if (g_tilt_src == kTiltTouch) {
+		// A new Sim takes its first gravity sample as level; in touch mode that may be a tilted
+		// board (finger down at the level switch). Flat is always level there.
+		g_sim->recalibrate(marble::Vec3{0, 0, -9.81f});
+	}
 	build_lift_draws();
 	apply_lift_start();
 	g_gem_draws.clear();
