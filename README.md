@@ -1,8 +1,8 @@
 # DXR Marble
 
-A tilt labyrinth for glasses-free 3D displays running DisplayXR on Android. A chrome
+A tilt labyrinth for glasses-free 3D displays running DisplayXR, on Android and Windows. A chrome
 ball rolls through a walnut-and-brass box that sits behind the screen; tilting the
-device moves the ball, and head tracking lets you look around the box and under its
+device (or moving the mouse) moves the ball, and head tracking lets you look around the box and under its
 overhangs.
 
 ## Install
@@ -10,6 +10,10 @@ overhangs.
 Download `DisplayXRMarble-X.Y.Z.apk` from the
 [latest release](https://github.com/DisplayXR/displayxr-demo-marble/releases/latest) and
 install it on a device that has the DisplayXR runtime.
+
+On Windows, run `DisplayXRMarbleSetup-X.Y.Z.exe` from the same page. It needs the DisplayXR
+runtime 2.70.7 or newer. The mouse tilts the board, a left click thumps the ball, and holding the
+right button shows the lower deck; `docs/windows.md` lists all controls.
 
 ## Build
 
@@ -36,6 +40,7 @@ Requirements: JDK 17+, Android SDK with NDK 26.3.11579264 and CMake 3.22.1,
 
 - `core/`: the game simulation (portable C++17, host-tested).
 - `android/`: the Android app and Vulkan renderer.
+- `windows/`, `installer/`: the Windows app and its installer.
 - `levels/`, `assets/`: level files and art.
 - `docs/`: the shared contract and per-component notes.
 

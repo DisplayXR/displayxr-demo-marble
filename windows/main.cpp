@@ -509,7 +509,7 @@ haptic_hit(float impulse)
 }
 
 // Launch options: the Android intent extras as command-line arguments,
-// "--name value" or "name=value" (e.g. marble.exe --level 2 msaa=4).
+// "--name value" or "name=value" (e.g. dxr_marble.exe --level 2 msaa=4).
 // Missing options keep the defaults. Read once at start.
 std::map<std::string, std::string> g_opts;
 bool g_windowed = false;          // option windowed 1: start in a window (else borderless full screen)

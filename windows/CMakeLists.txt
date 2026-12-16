@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# DXR Marble for Windows (marble.exe): a handle-class Vulkan OpenXR app with its
+# DXR Marble for Windows (dxr_marble.exe): a handle-class Vulkan OpenXR app with its
 # own HWND (XR_DXR_win32_window_binding). The renderer, IBL, textures, meshes and
 # the audio synth are the Android app's sources, compiled in place from
 # android/src/main/cpp; windows/compat supplies <android/log.h> and the AAudio
@@ -18,6 +18,24 @@ project(marble_windows C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Static C++ runtime for everything below (the loader too): the installed app then needs no
+# Visual C++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Version resource: VERSION=X.Y.Z in the environment (CI and the signing build set it). A
+# versioned build is a release build: it does not look for assets in the source tree.
+set(MARBLE_VERSION "$ENV{VERSION}")
+if(MARBLE_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    set(MARBLE_RELEASE ON)
+else()
+    set(MARBLE_VERSION "0.0.0")
+    set(MARBLE_RELEASE OFF)
+endif()
+string(REPLACE "." "," MARBLE_VERSION_COMMAS "${MARBLE_VERSION},0")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/marble_version.h"
+    "#define MARBLE_VERSION_COMMAS ${MARBLE_VERSION_COMMAS}\n#define MARBLE_VERSION_STRING \"${MARBLE_VERSION}\"\n")
+message(STATUS "marble: version ${MARBLE_VERSION}, release ${MARBLE_RELEASE}")
 
 get_filename_component(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(SHARED_SRC "${REPO_ROOT}/android/src/main/cpp")
@@ -88,7 +106,7 @@ foreach(S ${SHADERS})
     list(APPEND SHADER_HEADERS ${HDR})
 endforeach()
 
-# ── marble.exe ────────────────────────────────────────────────────────────
+# ── dxr_marble.exe ────────────────────────────────────────────────────────────
 add_executable(marble WIN32
     main.cpp
     log_win.cpp
@@ -104,8 +122,11 @@ add_executable(marble WIN32
     ${SHADER_HEADERS})
 
 target_compile_definitions(marble PRIVATE
-    NOMINMAX _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES
-    MARBLE_DEV_ROOT="${REPO_ROOT}")
+    NOMINMAX _CRT_SECURE_NO_WARNINGS _USE_MATH_DEFINES)
+if(NOT MARBLE_RELEASE)
+    target_compile_definitions(marble PRIVATE MARBLE_DEV_ROOT="${REPO_ROOT}")
+endif()
+set_target_properties(marble PROPERTIES OUTPUT_NAME dxr_marble)
 if(MSVC)
     target_compile_options(marble PRIVATE /W3 /utf-8 /wd4244 /wd4267 /wd4305)
 endif()
@@ -148,4 +169,4 @@ add_custom_command(TARGET marble POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${REPO_ROOT}/assets/meshes $<TARGET_FILE_DIR:marble>/assets/meshes
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${REPO_ROOT}/assets/lightmaps $<TARGET_FILE_DIR:marble>/assets/lightmaps
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/displayxr $<TARGET_FILE_DIR:marble>
-    COMMENT "Staging the loader, levels, assets and the workspace manifest next to marble.exe")
+    COMMENT "Staging the loader, levels, assets and the workspace manifest next to dxr_marble.exe")
