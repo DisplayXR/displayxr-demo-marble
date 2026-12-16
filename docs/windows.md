@@ -1,14 +1,14 @@
 # DXR Marble: the Windows app
 
-Owner: app workstream. Code under `windows/`. Status: first build, not released (no installer, no tag).
+Owner: app workstream. Code under `windows/`. Released as `DisplayXRMarbleSetup-X.Y.Z.exe` (see "Installer").
 
 ## Build and run
 
 ```bat
-scripts\build_windows.bat          REM configure on first run, then build: windows\build\marble.exe
+scripts\build_windows.bat          REM configure on first run, then build: windows\build\dxr_marble.exe
 scripts\build_windows.bat test     REM also build and run the core host tests with MSVC
-windows\build\marble.exe           REM borderless full screen on the monitor the window opens on
-windows\build\marble.exe --windowed 1 --level 2
+windows\build\dxr_marble.exe           REM borderless full screen on the monitor the window opens on
+windows\build\dxr_marble.exe --windowed 1 --level 2
 ```
 
 You need Visual Studio 2022 with the C++ workload (the script uses its CMake and Ninja and finds it
@@ -16,10 +16,10 @@ with `vswhere`), the Vulkan SDK (`VULKAN_SDK`) and git. Nothing else is installe
 
 - The **Khronos OpenXR loader** is fetched from `KhronosGroup/OpenXR-SDK` and built at tag
   `release-<XR_CURRENT_API_VERSION>`, read from the vendored `openxr_includes/openxr/openxr.h` (the
-  same rule as `android/build.gradle`). `openxr_loader.dll` is copied next to `marble.exe`.
+  same rule as `android/build.gradle`). `openxr_loader.dll` is copied next to `dxr_marble.exe`.
 - `displayxr-common`, `earcut.hpp` and `cgltf` are fetched at the Android build's tags.
 - The build copies `levels/`, `assets/{env,textures,meshes,lightmaps}` and the workspace manifest
-  (`windows/displayxr/`: `marble.displayxr.json`, `icon.png`, `icon_sbs.png` from the logo kit) next to
+  (`windows/displayxr/`: `dxr_marble.displayxr.json`, `icon.png`, `icon_sbs.png` from the logo kit) next to
   the exe. Assets are read next to the exe first, then from the repo root the exe was built from.
 - The vendored headers gained `XR_DXR_win32_window_binding.h`, pinned in `VENDORED.json` at the same
   runtime commit as the others.
@@ -87,3 +87,16 @@ angular range at a laptop distance: +-150 mm x, +-80 mm y at 550 mm (options `he
 `thump_g`, `thump_ms`, and the test hooks `level`, `autowin_s`, `autothump_s`, `lift_start`. New:
 `windowed`, `cursor`, `max_scale`. Not carried over (no IMU / no Android): `tilt_src`, `jolt_src`,
 `jolt_log`, `head_*` defaults differ (above), `adpf`.
+
+## Installer
+
+`installer/build-installer.bat` packs `windows\build` into `installer/DisplayXRMarbleSetup-<VERSION>.exe`
+(NSIS; set `VERSION=X.Y.Z` before both the build and the installer script). It needs the DisplayXR runtime
+2.70.7 or newer, the first release with the extension versions of the vendored headers, and stops with exit
+code 4 (no runtime) or 5 (too old) in silent mode. It installs to `Program Files\DisplayXR\Demos\Marble`, adds
+Start menu and desktop shortcuts, and registers the app for the DisplayXR Shell under
+`%ProgramData%\DisplayXR\apps`. The C++ runtime is linked statically, so nothing else has to be installed.
+
+`.github/workflows/build-windows.yml` builds it on pull requests, on `main` and on `v*` tags; a tag attaches
+it to the GitHub release. CI builds are unsigned; with `SIGN_CMD` set, the script signs the exe, the loader,
+the uninstaller and the installer.

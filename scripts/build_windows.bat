@@ -1,7 +1,7 @@
 @echo off
 rem SPDX-License-Identifier: Apache-2.0
 rem
-rem Build DXR Marble for Windows: windows\build\marble.exe (Release).
+rem Build DXR Marble for Windows: windows\build\dxr_marble.exe (Release).
 rem   scripts\build_windows.bat           configure (first run) + build
 rem   scripts\build_windows.bat clean     delete windows\build first
 rem   scripts\build_windows.bat test      also build + run the core host tests (MSVC)
@@ -47,7 +47,7 @@ if not exist windows\build\build.ninja (
 )
 cmake --build windows\build || (popd & exit /b 1)
 echo.
-echo Built: windows\build\marble.exe
+echo Built: windows\build\dxr_marble.exe
 
 if /i "%1"=="test" (
   if not exist core\build-msvc\build.ninja cmake -S core -B core\build-msvc -G Ninja -DCMAKE_BUILD_TYPE=Release || (popd & exit /b 1)

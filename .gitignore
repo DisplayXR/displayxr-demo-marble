@@ -20,3 +20,5 @@ tools/.blend/
 # Windows build trees
 windows/build/
 core/build-msvc/
+installer/*.exe
+__pycache__/
