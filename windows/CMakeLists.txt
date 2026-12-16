@@ -51,6 +51,9 @@ include(FetchContent)
 if(POLICY CMP0169)
     cmake_policy(SET CMP0169 OLD) # FetchContent_Populate for source-only deps, as the Android build
 endif()
+# A DLL, as every DisplayXR app ships it. The loader defaults to a static library on Windows, which
+# always uses the dynamic C++ runtime; as a DLL it uses the static one.
+set(DYNAMIC_LOADER ON CACHE BOOL "" FORCE)
 set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_API_LAYERS OFF CACHE BOOL "" FORCE)
 set(BUILD_CONFORMANCE_TESTS OFF CACHE BOOL "" FORCE)
