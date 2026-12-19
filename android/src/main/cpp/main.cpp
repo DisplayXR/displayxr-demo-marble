@@ -220,6 +220,26 @@ float kThumpG = 2.0f, kThumpS = 0.040f;     // launch options thump_g, thump_ms
 constexpr int64_t kThumpSecondFingerMs = 200;
 std::atomic<int> g_tilt_src_req{kTiltImu};  // set by the toggle (touch thread) or the launch option
 int g_tilt_src = kTiltImu;                  // render thread's current mode
+// Table mode (IMU only): real gravity. Flat is level and stays level: none of the core's
+// re-level rules run. On by launch option `table 1` or a double tap while the device lies flat;
+// off by a double tap while it is tilted (that pose then becomes level, as before).
+std::atomic<bool> g_table_req{false};
+bool g_table = false;
+float g_raw_tilt_deg = 0; // device tilt from flat, for the tracking log
+const float kTableFlatDeg = 8.0f;
+
+void
+apply_table_tuning()
+{
+	if (!g_sim) return;
+	const marble::Tuning d;
+	marble::Tuning t = g_sim->tuning();
+	t.steady_retare_s = g_table ? 0.0f : d.steady_retare_s;
+	t.retare_s = g_table ? 0.0f : d.retare_s;
+	t.true_gravity_exit_deg = g_table ? 90.0f : d.true_gravity_exit_deg;
+	g_sim->set_tuning(t);
+	if (g_table) g_sim->recalibrate(marble::Vec3{0, 0, -9.81f});
+}
 std::atomic<bool> g_touch_down{false};      // one-finger tilt drag active
 std::atomic<float> g_touch_fx{0}, g_touch_fy{0}; // finger offset / short side, x right, y up
 std::atomic<int> g_thump_req{0};
@@ -620,6 +640,7 @@ read_render_options(jclass cls)
 		if (g_autothump_s > 0) LOGW("test hook: thump every %.1f s in touch mode", g_autothump_s);
 		g_tilt_src_req.store(touch ? kTiltTouch : kTiltImu);
 		LOGW("tilt source option: %s", touch ? "touch" : "imu");
+		g_table_req.store(geti("table", 0) != 0);
 	}
 	LOGW("pacing options: frames in flight %u, ADPF %s", g_fif, g_adpf ? "on" : "off");
 	g_cfg.crystal = (uint32_t)geti("crystal", (int)g_cfg.crystal) & kCrystalAll;
@@ -800,6 +821,8 @@ apply_level(std::unique_ptr<LoadedLevel> L)
 		// A new Sim takes its first gravity sample as level; in touch mode that may be a tilted
 		// board (finger down at the level switch). Flat is always level there.
 		g_sim->recalibrate(marble::Vec3{0, 0, -9.81f});
+	} else if (g_table) {
+		apply_table_tuning();
 	}
 	build_lift_draws();
 	apply_lift_start();
@@ -1856,9 +1879,25 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 		g_recalibrate.store(false); // no IMU pose to take in touch mode
 		LOGI("recalibrate ignored: touch tilt mode");
 	}
+	{
+		const float gn = std::sqrt(g.x * g.x + g.y * g.y + g.z * g.z);
+		g_raw_tilt_deg = gn > 1e-3f ? std::acos(std::min(1.0f, std::max(-1.0f, -g.z / gn))) * 57.2958f : 0.0f;
+	}
 	if (g_recalibrate.exchange(false)) {
-		g_sim->recalibrate(in.gravity);
-		LOGI("recalibrate (double tap): gravity now (%.2f, %.2f, %.2f) (level frame)", g.x, g.y, g.z);
+		// A double tap with the device flat locks real gravity (table mode); tilted, it takes
+		// the pose as level and leaves table mode.
+		g_table_req.store(g_raw_tilt_deg < kTableFlatDeg);
+		if (!g_table_req.load()) {
+			g_sim->recalibrate(in.gravity);
+			LOGI("recalibrate (double tap): gravity now (%.2f, %.2f, %.2f) (level frame)", g.x, g.y, g.z);
+		}
+		if (g_table_req.load() == g_table) haptic_pulse(HapticType::Event, 0.4f, 0.0f);
+	}
+	if (g_tilt_src == kTiltImu && g_table_req.load() != g_table) {
+		g_table = g_table_req.load();
+		apply_table_tuning();
+		LOGW("table mode %s (device %.1f deg from flat)", g_table ? "ON: flat is level, no re-levelling" : "off", g_raw_tilt_deg);
+		haptic_pulse(HapticType::Event, g_table ? 0.8f : 0.4f, 0.0f);
 	}
 	if (g_restart.exchange(false)) {
 		g_sim->reset();
@@ -2367,7 +2406,8 @@ render_frame()
 		g_last_canvas_m_w = raw.canvasSizeMeters.width;
 		g_last_canvas_m_h = raw.canvasSizeMeters.height;
 		if (raw.isTracking != (XrBool32)g_stats.last_tracking) {
-			LOGI("viewer tracking %s", raw.isTracking ? "LOCKED" : "lost (nominal viewer)");
+			LOGI("viewer tracking %s at device tilt %.1f deg from flat%s", raw.isTracking ? "LOCKED" : "lost (nominal viewer)",
+			     g_raw_tilt_deg, g_table ? ", table mode" : "");
 		}
 		g_stats.last_tracking = raw.isTracking != 0;
 	}

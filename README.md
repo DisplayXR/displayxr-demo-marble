@@ -32,6 +32,8 @@ Requirements: JDK 17+, Android SDK with NDK 26.3.11579264 and CMake 3.22.1,
 - To get back to the upper deck, park the ball on a glowing pad and jolt the device.
 - Hold one finger still to see through the upper deck.
 - Hold the device still at a new angle for a moment, or double tap, to make that pose level.
+- Table mode: lay the device flat and double tap. Flat is then level and stays level, so the
+  ball follows real gravity. A double tap while the device is tilted ends it.
 - Tap with three fingers to restart the level.
 - Tap with four fingers to switch to touch tilt: drag to tilt the board, add a second
   finger to thump the ball. The same tap switches back.
