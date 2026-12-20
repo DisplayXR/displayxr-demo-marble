@@ -220,13 +220,14 @@ float kThumpG = 2.0f, kThumpS = 0.040f;     // launch options thump_g, thump_ms
 constexpr int64_t kThumpSecondFingerMs = 200;
 std::atomic<int> g_tilt_src_req{kTiltImu};  // set by the toggle (touch thread) or the launch option
 int g_tilt_src = kTiltImu;                  // render thread's current mode
-// Table mode (IMU only): real gravity. Flat is level and stays level: none of the core's
-// re-level rules run. On by launch option `table 1` or a double tap while the device lies flat;
-// off by a double tap while it is tilted (that pose then becomes level, as before).
+// Table mode: real gravity. Flat is level and stays level: none of the core's re-level rules
+// run and a double tap does nothing. It is the only IMU mode; the launch option `table 0`
+// keeps the old tared behaviour for tests.
 std::atomic<bool> g_table_req{false};
+int g_table_opt = 1;        // launch option table (test): 0 = old tared behaviour
+bool g_table_decided = false;
 bool g_table = false;
 float g_raw_tilt_deg = 0; // device tilt from flat, for the tracking log
-const float kTableFlatDeg = 8.0f;
 
 void
 apply_table_tuning()
@@ -640,7 +641,7 @@ read_render_options(jclass cls)
 		if (g_autothump_s > 0) LOGW("test hook: thump every %.1f s in touch mode", g_autothump_s);
 		g_tilt_src_req.store(touch ? kTiltTouch : kTiltImu);
 		LOGW("tilt source option: %s", touch ? "touch" : "imu");
-		g_table_req.store(geti("table", 0) != 0);
+		g_table_opt = geti("table", 1);
 	}
 	LOGW("pacing options: frames in flight %u, ADPF %s", g_fif, g_adpf ? "on" : "off");
 	g_cfg.crystal = (uint32_t)geti("crystal", (int)g_cfg.crystal) & kCrystalAll;
@@ -1827,11 +1828,12 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 			const marble::Vec3 flat{0, 0, -9.81f};
 			g_sim->recalibrate(flat); // flat = level: true-gravity mode, no tare
 		} else {
-			g_sim->recalibrate(in.gravity); // the pose the device is in now becomes level
+			if (g_table) apply_table_tuning(); // real gravity again
+			else g_sim->recalibrate(in.gravity); // the pose the device is in now becomes level
 		}
 		LOGW("tilt source: %s (%s)", g_tilt_src == kTiltTouch ? "TOUCH" : "IMU",
 		     g_tilt_src == kTiltTouch ? "one-finger drag tilts, second finger = thump, four-finger tap = back to IMU"
-		                              : "device tilt; the current pose was taken as level");
+		                              : "device tilt, real gravity");
 		haptic_pulse(HapticType::Event, 0.6f, 0.0f);
 	}
 	if (g_tilt_src == kTiltTouch) {
@@ -1879,19 +1881,21 @@ step_sim(float dt, const SensorSnapshot &snap, int rotation)
 		g_recalibrate.store(false); // no IMU pose to take in touch mode
 		LOGI("recalibrate ignored: touch tilt mode");
 	}
+	bool gn_ok = false;
 	{
 		const float gn = std::sqrt(g.x * g.x + g.y * g.y + g.z * g.z);
+		gn_ok = gn > 5.0f; // a real gravity sample has arrived
 		g_raw_tilt_deg = gn > 1e-3f ? std::acos(std::min(1.0f, std::max(-1.0f, -g.z / gn))) * 57.2958f : 0.0f;
 	}
-	if (g_recalibrate.exchange(false)) {
-		// A double tap with the device flat locks real gravity (table mode); tilted, it takes
-		// the pose as level and leaves table mode.
-		g_table_req.store(g_raw_tilt_deg < kTableFlatDeg);
-		if (!g_table_req.load()) {
-			g_sim->recalibrate(in.gravity);
-			LOGI("recalibrate (double tap): gravity now (%.2f, %.2f, %.2f) (level frame)", g.x, g.y, g.z);
-		}
-		if (g_table_req.load() == g_table) haptic_pulse(HapticType::Event, 0.4f, 0.0f);
+	if (!g_table_decided && gn_ok) {
+		// Table mode is the only IMU mode. `table 0` (test option) brings back the old
+		// behaviour: the start pose or a held pose becomes level, a double tap re-levels.
+		g_table_decided = true;
+		g_table_req.store(g_table_opt != 0);
+	}
+	if (g_recalibrate.exchange(false) && !g_table_req.load()) {
+		g_sim->recalibrate(in.gravity);
+		LOGI("recalibrate (double tap): gravity now (%.2f, %.2f, %.2f) (level frame)", g.x, g.y, g.z);
 	}
 	if (g_tilt_src == kTiltImu && g_table_req.load() != g_table) {
 		g_table = g_table_req.load();

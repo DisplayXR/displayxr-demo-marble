@@ -717,3 +717,12 @@ reflection as seen, look-around with a tracked face (no viewer: tracking 0), the
 feel, whether the audio is audible or sounds right, haptics on a real hit, portrait
 (device rotation is a setting this run must not change), the three-finger tap and the
 double tap (no way to inject multi-touch here), a real ExitReached (needs playing).
+
+## Table mode (the only IMU mode since v0.3.0)
+
+The ball follows real gravity: the board is level when the device lies flat, in any screen
+orientation. The app switches the core's re-level rules off (`steady_retare_s = 0`, `retare_s = 0`,
+`true_gravity_exit_deg = 90`) and recalibrates flat after every level load and when touch-tilt mode
+ends. A double tap does nothing. Earlier sections that describe the start pose or a held pose
+becoming level, and the double tap, apply only with the test option `--ei table 0`. The log line
+"viewer tracking LOCKED / lost" carries the device tilt from flat.
